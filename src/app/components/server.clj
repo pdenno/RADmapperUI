@@ -1,9 +1,11 @@
+
 (ns app.components.server
   (:require
     [org.httpkit.server :refer [run-server]]
     [mount.core :as mount :refer [defstate]]
     [taoensso.timbre :as log]
     [app.components.config :refer [config]]
+    [app.model.schema-db]
     [app.components.ring-middleware :refer [middleware]]))
 
 (defstate http-server

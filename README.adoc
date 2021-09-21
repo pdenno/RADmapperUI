@@ -101,8 +101,8 @@ set up the proper classpath:
 [source, bash]
 -----
 $ clj -A:dev:sql
-user=> (clojure.core/require 'development)
-user=> (development/go)
+user=> (clojure.core/require 'app.datahike.development)
+user=> (app.datahike.development/go)
 -----
 
 == Running an Crux-based Server (ALPHA quality)

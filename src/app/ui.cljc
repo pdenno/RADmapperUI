@@ -10,6 +10,7 @@
     [app.ui.item-forms :refer [ItemForm InventoryReport]]
     [app.ui.line-item-forms :refer [LineItemForm]]
     [app.ui.login-dialog :refer [LoginForm]]
+    ;[app.ui.mapedit :as map-edit] ;<===============================
     [app.ui.sales-report :as sales-report]
     [app.ui.dashboard :as dashboard]
     [app.ui.master-detail :as mdetail]
@@ -37,6 +38,7 @@
                          sales-report/SalesReport InventoryReport
                          sales-report/RealSalesReport
                          dashboard/Dashboard
+                         ;map-edit/Mapedit ; <===========================================
                          mdetail/AccountList]}
   ;; Normal Fulcro code to show a loader on slow route change (assuming Semantic UI here, should
   ;; be generalized for RAD so UI-specific code isn't necessary)
@@ -84,7 +86,8 @@
                    (ui-dropdown-item {:onClick (fn [] (rroute/route-to! this AccountInvoices {:account/id (new-uuid 101)}))} "Invoices for Account 101")))
                (ui-dropdown {:className "item" :text "Reports"}
                  (ui-dropdown-menu {}
-                   (ui-dropdown-item {:onClick (fn [] (rroute/route-to! this dashboard/Dashboard {}))} "Dashboard")
+                   (ui-dropdown-item {:onClick (fn [] (rroute/route-to! this dashboard/Dashboard {}))} "zDashboard")
+                   ;(ui-dropdown-item {:onClick (fn [] (rroute/route-to! this map-edit/MapEdit {}))} "Editor") ; <=============================
                    (ui-dropdown-item {:onClick (fn [] (rroute/route-to! this sales-report/RealSalesReport {}))} "Sales Report")
                    (ui-dropdown-item {:onClick (fn [] (rroute/route-to! this mdetail/AccountList {}))} "Master Detail"))))))
 

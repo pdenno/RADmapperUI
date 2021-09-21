@@ -2,8 +2,10 @@
   (:require
     [app.ui :as ui :refer [Root]]
     [app.ui.login-dialog :refer [LoginForm]]
+    [app.ui.src-schema :as src]
     [com.fulcrologic.fulcro.application :as app]
     [com.fulcrologic.fulcro.components :as comp]
+    [com.fulcrologic.fulcro.data-fetch :as df]
     [com.fulcrologic.fulcro.mutations :as m]
     [com.fulcrologic.rad.application :as rad-app]
     [com.fulcrologic.rad.report :as report]
@@ -45,6 +47,7 @@
   (app/mount! app Root "app"))
 
 (defn init []
+  (src/load-schema app)
   (log/merge-config! {:output-fn prefix-output-fn
                       :appenders {:console (console-appender)}})
   (log/info "Starting App")

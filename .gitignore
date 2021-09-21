@@ -17,7 +17,9 @@ datahub.log*
 node_modules
 out
 resources/public/js
+resources/database
 target
 .cpcache
 .shadow-cljs
 .clj-kondo/.cache
+project-dependencies-graph.png
