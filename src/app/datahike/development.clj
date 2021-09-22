@@ -83,8 +83,6 @@
   []
   (mount/stop))
 
-(def go start)
-
 (defn restart
   "Stop, refresh, and restart the server."
   []

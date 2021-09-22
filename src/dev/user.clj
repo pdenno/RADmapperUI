@@ -1,6 +1,6 @@
 (ns user
   (:require
-    [clojure.pprint :refer [pprint]]
+    [app.datahike.development] ; Part of instructions
     [clojure.spec.alpha :as s]
     [clojure.tools.namespace.repl
      :as tools-ns
@@ -15,11 +15,12 @@
 (alter-var-root #'s/*explain-out* (constantly expound/printer))
 
 ;; ==================== SERVER ====================
-(set-refresh-dirs "src/main" "src/dev" "src/test")
+(set-refresh-dirs "src/app") ; put as many as you need here
 
 (defn start
   "Start the web server"
-  [] (mount/start))
+  []
+  (mount/start))
 
 (defn stop
   "Stop the web server"

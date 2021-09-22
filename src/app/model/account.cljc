@@ -22,6 +22,8 @@
     [com.fulcrologic.fulcro.ui-state-machines :as uism]
     [com.fulcrologic.rad.type-support.date-time :as datetime]))
 
+;;; POD I can get rid of the sql ones, right?
+
 (defattr id :account/id :uuid
   {ao/identity?                                     true
    ;; NOTE: These are spelled out so we don't have to have either on classpath, which allows
