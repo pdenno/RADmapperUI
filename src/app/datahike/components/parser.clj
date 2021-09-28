@@ -8,6 +8,7 @@
    [app.datahike.components.save-middleware :as save]
    [app.model.account :as account]
    [app.model.invoice :as invoice]
+   [app.model.schema-db :as schema]
    [app.model.timezone :as timezone]
    [app.model :refer [all-attributes]]
    [com.fulcrologic.rad.attributes :as attr]
@@ -54,4 +55,5 @@
      item/resolvers
      sales/resolvers
      timezone/resolvers
+     schema/resolvers
      index-explorer]))

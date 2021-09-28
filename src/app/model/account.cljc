@@ -125,10 +125,14 @@
    :com.fulcrologic.rad.database-adapters.sql/delete-referent?     true
    :com.fulcrologic.rad.database-adapters.datomic/attribute-schema {:db/isComponent true}})
 
+(def diag (atom nil)) ; POD
+
 (defattr all-accounts :account/all-accounts :ref
   {ao/target     :account/id
    ao/pc-output  [{:account/all-accounts [:account/id]}]
    ao/pc-resolve (fn [{:keys [query-params] :as env} _]
+                   (log/info "Running all-accounts resolver")
+                   (reset! diag {:env env}) ; POD
                    #?(:clj
                       {:account/all-accounts (queries/get-all-accounts env query-params)}))})
 

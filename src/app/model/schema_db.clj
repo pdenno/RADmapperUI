@@ -33,7 +33,7 @@
 ;;;    * Maybe split this file into something in src/dev and something in src/main/app/server (which is where the pathom stuff is).
 ;;;      But then I wonder what would remain in src/main/app/model. 
 
-(def db-cfg {:store {:backend :file :path "resources/database"}
+(def db-cfg {:store {:backend :file :path "resources/databases/message-schemas"}
              :rebuild-db? false
              :schema-flexibility :write})
 
@@ -1174,7 +1174,7 @@
 ;;; See also person-resolver at Part 6, 43:26. 
 
 ;;; For debugging
-(defn tryme [eql] ((var-get (resolve 'app.server.pathom/parser)) {} eql))
+(defn tryme [eql] ((var-get (resolve 'app.datahike.components.parser/parser)) {} eql))
 
 ;;; Note that when you send an Ident, you get back a map with that ident and the response <=========
 ;;;(tryme [{[:schema/name "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"] [:sdb/schema-id]}])

@@ -1,9 +1,13 @@
 (ns app.datahike.components.database-queries
   (:require
-    [com.fulcrologic.rad.database-adapters.datomic :as datomic]
-    [datomic.api :as d]
-    [taoensso.timbre :as log]
-    [taoensso.encore :as enc]))
+   [com.fulcrologic.rad.database-adapters.datomic :as datomic]
+   [datomic.api :as d]
+   ;;[datahike.api                 :as d]
+   ;;[datahike.pull-api            :as dp]
+   [taoensso.timbre :as log]
+   [taoensso.encore :as enc]))
+
+(def debug (atom nil))
 
 (defn get-all-accounts
   [env query-params]
@@ -16,6 +20,7 @@
                       :where
                       ['?dbid :account/active? true]
                       ['?dbid :account/id '?uuid]] db))]
+      (reset! debug {:db db})
       (mapv (fn [id] {:account/id id}) ids))
     (log/error "No database atom for production schema!")))
 
@@ -93,8 +98,52 @@
   [{::datomic/keys [databases] :as env} username]
   (enc/if-let [db @(:production databases)]
     (d/pull db [:account/name
-                {:time-zone/zone-id [:db/ident]}
-                :password/hashed-value
-                :password/salt
-                :password/iterations]
-      [:account/email username])))
+                 {:time-zone/zone-id [:db/ident]}
+                 :password/hashed-value
+                 :password/salt
+                 :password/iterations]
+            [:account/email username])))
+
+(def demo-schema
+  "I got this by running the demo and poking around."
+  [#:db{:ident :db/doc, :valueType :db.type/string, :cardinality :db.cardinality/one, :doc "Documentation string for an entity."}
+   #:db{:ident :account/id, :valueType :db.type/uuid, :cardinality :db.cardinality/one, :unique :db.unique/identity}
+   #:db{:ident :account/name, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :account/primary-address, :valueType :db.type/ref, :cardinality :db.cardinality/one}
+   #:db{:ident :account/role, :valueType :db.type/ref, :cardinality :db.cardinality/one}
+   #:db{:ident :account/email, :valueType :db.type/string, :cardinality :db.cardinality/one, :unique :db.unique/value}
+   #:db{:ident :password/hashed-value, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :password/iterations, :valueType :db.type/long, :cardinality :db.cardinality/one}
+   #:db{:ident :password/salt, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :account/active?, :valueType :db.type/boolean, :cardinality :db.cardinality/one}
+   #:db{:ident :account/addresses, :valueType :db.type/ref, :cardinality :db.cardinality/many}
+   #:db{:ident :account/avatar, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :account/files, :valueType :db.type/ref, :cardinality :db.cardinality/many}
+   #:db{:ident :address/id, :valueType :db.type/uuid, :cardinality :db.cardinality/one, :unique :db.unique/identity}
+   #:db{:ident :address/street, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :address/city, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :address/state, :valueType :db.type/ref, :cardinality :db.cardinality/one}
+   #:db{:ident :address/zip, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :category/id, :valueType :db.type/uuid, :cardinality :db.cardinality/one, :unique :db.unique/identity}
+   #:db{:ident :category/label, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :item/id, :valueType :db.type/uuid, :cardinality :db.cardinality/one, :unique :db.unique/identity}
+   #:db{:ident :item/name, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :item/category, :valueType :db.type/ref, :cardinality :db.cardinality/one}
+   #:db{:ident :item/description, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :item/price, :valueType :db.type/bigdec, :cardinality :db.cardinality/one}
+   #:db{:ident :item/in-stock, :valueType :db.type/long, :cardinality :db.cardinality/one}
+   #:db{:ident :invoice/id, :valueType :db.type/uuid, :cardinality :db.cardinality/one, :unique :db.unique/identity}
+   #:db{:ident :invoice/date, :valueType :db.type/instant, :cardinality :db.cardinality/one}
+   #:db{:ident :invoice/line-items, :valueType :db.type/ref, :cardinality :db.cardinality/many}
+   #:db{:ident :invoice/customer, :valueType :db.type/ref, :cardinality :db.cardinality/one}
+   #:db{:ident :invoice/total, :valueType :db.type/bigdec, :cardinality :db.cardinality/one}
+   #:db{:ident :line-item/id, :valueType :db.type/uuid, :cardinality :db.cardinality/one, :unique :db.unique/identity}
+   #:db{:ident :line-item/item, :valueType :db.type/ref, :cardinality :db.cardinality/one}
+   #:db{:ident :line-item/quantity, :valueType :db.type/long, :cardinality :db.cardinality/one}
+   #:db{:ident :line-item/quoted-price, :valueType :db.type/bigdec, :cardinality :db.cardinality/one}
+   #:db{:ident :line-item/subtotal, :valueType :db.type/bigdec, :cardinality :db.cardinality/one}
+   #:db{:ident :file/id, :valueType :db.type/uuid, :cardinality :db.cardinality/one, :unique :db.unique/identity}
+   #:db{:ident :file/sha, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :file.sha/filename, :valueType :db.type/string, :cardinality :db.cardinality/one}
+   #:db{:ident :file/uploaded-on, :valueType :db.type/instant, :cardinality :db.cardinality/one}
+   #:db{:ident :time-zone/zone-id, :valueType :db.type/ref, :cardinality :db.cardinality/one}])

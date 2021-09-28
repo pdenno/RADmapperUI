@@ -9,8 +9,6 @@
            com.taoensso/encore                    {:mvn/version "3.19.0"}
            com.fulcrologic/guardrails             {:mvn/version "1.1.5"}
 
-           #_#_org.postgresql/postgresql              {:mvn/version "42.2.8"}
-
            ;; RADmapper
            cljsjs/codemirror                   {:mvn/version "5.44.0-1"}
            camel-snake-kebab/camel-snake-kebab {:mvn/version "0.4.2"}
@@ -59,14 +57,14 @@
  :aliases {:test       {:extra-paths ["src/shared-tests"]
                         :extra-deps  {fulcrologic/fulcro-spec {:mvn/version "3.1.12"}}}
            
-           #_#_:datomic    {:extra-paths ["src/datomic" "src/datomic-tests"]
+           :datomic    {:extra-paths ["src/datomic" "src/datomic-tests"]
                         :extra-deps  {com.datomic/datomic-free           {:mvn/version "0.9.5697" :exclusions [org.slf4j/slf4j-nop]}
                                       com.fulcrologic/fulcro-rad-datomic {:mvn/version "1.0.11"}}}
            
            :run-tests  {:main-opts  ["-m" "kaocha.runner"]
                         :extra-deps {lambdaisland/kaocha {:mvn/version "1.0.887"}}}
 
-           ;; (1) shadow-cljs -d nrepl/nrepl:0.9.0-beta2 -d cider/piggieback:0.5.2 -d cider/cider-nrepl:0.26.0 watch main
+           ;; (1) node_modules/shadow-cljs/cli/runner.js -d nrepl/nrepl:0.9.0-beta2 -d cider/piggieback:0.5.2 -d cider/cider-nrepl:0.26.0 watch main
            ;; (2) C-c M-j  (Note that there is a .dir-locals.el, but its behavior seems to be a bit sticky!)
            ;; (3) M-x cider-connect-cljs
            :cider      {:main-opts  ["-m" "nrepl.cmdline"

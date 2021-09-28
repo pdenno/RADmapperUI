@@ -1,17 +1,26 @@
 (ns app.datahike.model.authorization-test
   (:require
-   [app.datahike.model.authorization :as exauth]
+   [app.model.authorization :as exauth]
    [app.datahike.model.seed :as seed]
    [app.model :refer [all-attributes]]
    [com.fulcrologic.rad.authorization :as auth]
    [com.fulcrologic.rad.database-adapters.datomic :as datomic]
    [com.fulcrologic.rad.ids :refer [new-uuid]]
-   [com.fulcrologic.guardrails.core :refer [>defn =>]]
-   [datomic.api :as d]
-   [fulcro-spec.core :refer [specification assertions component]]))
+   [datahike.api :as d]
+   #_[fulcro-spec.core :refer [specification assertions component]]))
 
-(specification "login!"
-  (let [c   (datomic/empty-db-connection all-attributes :production)
+#_(def user-db-cfg
+  {:store {:backend :file :path "resources/databases/users"}
+   :schema-flexibility :write})
+
+#_(def env
+  (do (when (d/database-exists? user-db-cfg)
+        (d/delete-database user-db-cfg)
+        (d/create-database user-db-cfg))
+      {:production (d/connect user-db-cfg)}))
+
+#_(defn tryme [] ; specification "login!"
+  (let [c   (:production env) ; (datomic/empty-db-connection all-attributes :production)
         _   @(d/transact c [(seed/new-account (new-uuid 1) "tony" "tony@example.com" "letmein"
                               :account/name "Tony")])
         env (datomic/mock-resolver-env :production c)]

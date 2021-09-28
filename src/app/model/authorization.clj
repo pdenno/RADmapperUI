@@ -1,12 +1,27 @@
 (ns app.model.authorization
   (:require
-    [com.fulcrologic.fulcro.server.api-middleware :as fmw]
-    [com.fulcrologic.rad.authorization :as auth]
-    [com.fulcrologic.rad.attributes :as attr]
-    [app.datahike.components.database-queries :as queries]
-    [taoensso.encore :as enc]
-    [taoensso.timbre :as log]
-    [app.model.timezone :as timezone]))
+   [app.datahike.components.database-queries :as queries]
+   [com.fulcrologic.fulcro.server.api-middleware :as fmw]
+   [com.fulcrologic.rad.authorization :as auth]
+   [com.fulcrologic.rad.attributes :as attr]
+   [datahike.api :as d]
+   [taoensso.encore :as enc]
+   [taoensso.timbre :as log]
+   [app.model.timezone :as timezone]))
+
+;;; POD Some stuff just to get started (belongs elsewhere). 
+(def user-db-cfg
+  {:store {:backend :file :path "resources/databases/users"}
+   :schema-flexibility :write})
+
+(def env
+  (do (when (d/database-exists? user-db-cfg)
+        (d/delete-database user-db-cfg)
+        (d/create-database user-db-cfg))
+      {:production (d/connect user-db-cfg)}))
+
+
+
 
 (defn login!
   "Implementation of login. This is database-specific and is not further generalized for the demo."

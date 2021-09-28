@@ -11,6 +11,8 @@
     ;; this is the top-level dependent component...mount will find the rest via ns requires. 
     [app.components.server :refer [http-server]]))
 
+;;; If you get stuck do: (clojure.tools.namespace.repl/refresh)
+
 ;;; Change the default output of spec to be more readable
 (alter-var-root #'s/*explain-out* (constantly expound/printer))
 

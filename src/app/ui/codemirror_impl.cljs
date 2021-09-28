@@ -1,4 +1,4 @@
-(ns app.ui.codemirror
+(ns app.ui.codemirror-impl
   (:require [cljs.spec.alpha :as s]
             [cljsjs.codemirror]
             [com.fulcrologic.fulcro.components :as comp :refer [defsc]]
