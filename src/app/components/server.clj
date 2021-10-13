@@ -5,6 +5,7 @@
     [mount.core :as mount :refer [defstate]]
     [taoensso.timbre :as log]
     [app.components.config :refer [config]]
+    [app.datahike.development :refer [seed!]]
     [app.model.schema-db]
     [app.components.ring-middleware :refer [middleware]]))
 
@@ -12,6 +13,7 @@
   :start
   (let [cfg     (get config :org.httpkit.server/config)
         stop-fn (run-server middleware cfg)]
+    (seed!)
     (log/info "Starting webserver with config " cfg)
     {:stop stop-fn})
   :stop

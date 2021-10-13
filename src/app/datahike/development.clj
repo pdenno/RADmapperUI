@@ -1,17 +1,17 @@
 (ns app.datahike.development
   (:require
-    [clojure.pprint :refer [pprint]]
+ ;   [clojure.pprint :refer [pprint]]
     [clojure.repl :refer [doc source]]
     [clojure.tools.namespace.repl :as tools-ns :refer [disable-reload! refresh clear set-refresh-dirs]]
-    [app.datahike.components.datahike :refer [datahike-connections]]
+    [app.datahike.components.datahike :refer [datahike-connections]] ; <======================================== POD (1) START HERE! ========================
     [app.components.ring-middleware]
-    [app.components.server]
+    ;[app.components.server] ; Circular!
     [app.datahike.model.seed :as seed]
-    [app.model.account :as account]
-    [app.model.address :as address]
+;    [app.model.account :as account]
+;    [app.model.address :as address]
     [com.fulcrologic.rad.ids :refer [new-uuid]]
-    [com.fulcrologic.rad.database-adapters.datomic :as datomic]
-    [com.fulcrologic.rad.resolvers :as res]
+;    [com.fulcrologic.rad.database-adapters.datomic :as datomic]
+;    [com.fulcrologic.rad.resolvers :as res]
     [mount.core :as mount]
     [taoensso.timbre :as log]
     [datomic.api :as d]
@@ -21,19 +21,19 @@
 (set-refresh-dirs "src/datahike" "src/dev")
 
 (comment
-  (let [db (d/db (:main datahike-connections))]
+  (let [db (d/db (:main datahike-connections))] ;  <======================================== POD (2) Check This! ========================
     (d/pull db '[*] [:account/id (new-uuid 100)])))
 
 (defn seed! []
   (dt/set-timezone! "America/Los_Angeles")
-  (let [connection (:main datahike-connections)
+  (let [connection (:main datahike-connections) ;  <======================================== POD (3) Should be good to go! ========================
         date-1     (dt/html-datetime-string->inst "2020-01-01T12:00")
         date-2     (dt/html-datetime-string->inst "2020-01-05T12:00")
         date-3     (dt/html-datetime-string->inst "2020-02-01T12:00")
         date-4     (dt/html-datetime-string->inst "2020-03-10T12:00")
         date-5     (dt/html-datetime-string->inst "2020-03-21T12:00")]
     (when connection
-      (log/info "SEEDING data.")
+      (log/info "SEEDING database.")
       @(d/transact connection [(seed/new-address (new-uuid 1) "111 Main St.")
                                (seed/new-account (new-uuid 100) "Tony" "tony@example.com" "letmein"
                                  :account/addresses ["111 Main St."]
@@ -42,6 +42,7 @@
                                (seed/new-account (new-uuid 101) "Sam" "sam@example.com" "letmein")
                                (seed/new-account (new-uuid 102) "Sally" "sally@example.com" "letmein")
                                (seed/new-account (new-uuid 103) "Barbara" "barb@example.com" "letmein")
+                               (seed/new-account (new-uuid 104) "Peter" "peter@example.com" "letmein")
                                (seed/new-category (new-uuid 1000) "Tools")
                                (seed/new-category (new-uuid 1002) "Toys")
                                (seed/new-category (new-uuid 1003) "Misc")
