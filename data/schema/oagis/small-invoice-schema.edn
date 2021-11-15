@@ -1,0 +1,19 @@
+{:schema/short-name "Invoice",
+ :schema/subversion "3",
+ :model/sequence [#:sp{:function #:fn{:type :gelem}, :name "Invoice", :type "InvoiceType"}],
+ :schema/pathname "/Users/pdenno/Documents/specs/OASIS/UBL-2.3/xsdrt/maindoc/UBL-Invoice-2.3.xsd",
+ :schema/sdo :oasis,
+ :schema/type :message-schema,
+ :schema/topic "Invoice",
+ :schema/name "small-invoice-schema",
+ :schema/imported-schemas
+ [#:import{:prefix "cac", :referenced-schema "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"}
+  #:import{:prefix "cbc", :referenced-schema "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"}
+  #:import{:prefix "ext", :referenced-schema "urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2"}],
+ :schema/inlined-typedefs
+ [{:model/sequence
+   [#:sp{:function #:fn{:type :gelem}, :max-occurs :1, :min-occurs :1, :name "cbc:ID"}
+    #_#:sp{:function #:fn{:type :gelem}, :max-occurs :1, :min-occurs :0, :name "cac:OrderReference"}],
+   :sp/function #:fn{:type :sequence},
+   :sp/type "InvoiceType"}],
+ :schema/spec :ubl-2}

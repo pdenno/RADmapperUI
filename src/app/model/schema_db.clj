@@ -14,8 +14,9 @@
      (get-term-schemas <term>) - Get a list of schema (their URN strings) for the term (a string)."
   (:require
    [app.model.db-util            :as du]
-   ;[app.model.env                :as env] ; POD was used in message-mapper
+   [app.model.env                :as env]
    [app.model.util               :as util :refer [xpath xpath- xml-type?]]
+   [app.datahike.components.datahike :as dhconn]
    [clojure.java.io              :as io]
    [clojure.spec.alpha           :as s] 
    [clojure.string               :as str]
@@ -32,10 +33,6 @@
 ;;;    * Get :sp/function into everything. BTW, CEFACT schema have  <ccts:Acronym>BBIE</ccts:Acronym>
 ;;;    * Maybe split this file into something in src/dev and something in src/main/app/server (which is where the pathom stuff is).
 ;;;      But then I wonder what would remain in src/main/app/model. 
-
-(def db-cfg {:store {:backend :file :path "resources/databases/message-schemas"}
-             :rebuild-db? false
-             :schema-flexibility :write})
 
 (def diag (atom nil))
 (defonce conn nil) ; "The connection to the database"
@@ -915,7 +912,7 @@
 (defn update-bad-files! 
   "On rebuild, note what couldn't be read."
   []
-  (when (:rebuild-db? db-cfg)
+  (when (-> env/env :schema-db :rebuild-db?)
     (doseq [file @bad-file-on-rebuild?]
       (d/transact conn [{:schema/pathname file
                          :mm/file-not-read? true}]))))
@@ -1341,7 +1338,7 @@
                          @conn))
           ents)))
 
-(defn refresh-conn [] (alter-var-root (var conn) (fn [_] (d/connect db-cfg))))
+(defn refresh-conn [] (alter-var-root (var conn) (fn [_] (-> env/env :schema-db d/connect))))
 
 ;;;================================ Starting and Stopping ===========================================
 ;;; (user/restart) whenever you update the DB or the resolvers. (tools/refresh) if compilation fails.
@@ -1349,7 +1346,8 @@
 (defn create-db!
   "Create the database if :rebuild? is true, otherwise just set the connection atom, conn."
   []
-  (cond (:rebuild-db? db-cfg)
+  (let [db-cfg (:schema-db env/env)]
+    (cond (:rebuild-db? db-cfg)
         (binding [log/*config* (assoc log/*config* :min-level :info)] ; POD Fixed? See dev.edn
           (reset! bad-file-on-rebuild? #{})
           (when (d/database-exists? db-cfg) (d/delete-database db-cfg))
@@ -1363,8 +1361,8 @@
           (postprocess-schemas!)
           (log/info "Created schema DB")),
         (d/database-exists? db-cfg) (alter-var-root (var conn) (fn [_] (d/connect db-cfg))),
-        :else (log/warn "There is no DB to connect to.")))
+        :else (log/warn "There is no DB to connect to."))))
 
 (defstate schema-db
   :start
-  (do (create-db!) db-cfg))
+  (do (create-db!) (:schema-db env/env)))

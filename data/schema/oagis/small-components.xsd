@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+
+   Schema agency: 		Open Applications Group 
+   OAGIS® Revision:    	OAGIS 10_6 Platform 2_5  
+   Date:               	04 Sept 2019
+   Copyright 1997-2019, All Rights Reserved 
+
+  	
+   Copyright (C) Open Applications Group (1997-2019). All Rights Reserved.
+  
+  
+   This is an OAGIS® BOD XML Schema (XSD) Definition.
+
+   License information for this file is provided in the file **OAGi License Agreement.txt** that is provided with this download package.
+
+   For support, more information, or to report implementation bugs, please contact the Open Applications Group at oagis@openapplications.org.
+    
+   XML Schema 
+     
+    Name: /OAGi-BPI-Platform/org_openapplications_oagis/10_6/Model/Platform/2_6/Common/Components/Components.xsd
+-->
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns="http://www.openapplications.org/oagis/10" targetNamespace="http://www.openapplications.org/oagis/10" elementFormDefault="qualified" attributeFormDefault="unqualified">
+	<xsd:include schemaLocation="Meta.xsd"/>
+	<!---->
+	<!---->
+	<xsd:complexType name="UOMBaseType" id="oagis-id-3f3d03858c8c42048d37ca94687d632e">
+		<xsd:complexContent>
+			<xsd:extension base="IdentificationType">
+				<xsd:sequence>
+					<xsd:element ref="UOMCode" id="oagis-id-50a85ee428e747b69c0c6289443318ea" minOccurs="0"/>
+					<xsd:element ref="UOMGroupID" id="oagis-id-38d08d40d87a4b24b1d9630b9b8371bc" minOccurs="0"/>
+					<xsd:group ref="FreeFormTextGroup" id="oagis-id-528535da5cb04f479a9d63287c6a26aa"/>
+				</xsd:sequence>
+			</xsd:extension>
+		</xsd:complexContent>
+	</xsd:complexType>
+	<xsd:complexType name="UOMType" id="oagis-id-f0a736515d564241aade0ec1defad3af">
+		<xsd:complexContent>
+			<xsd:extension base="UOMBaseType">
+				<xsd:sequence>
+					<xsd:element name="Extension" type="UOMExtensionType" id="oagis-id-c4aad1d8d1394d939c3d9eb6987b69bb" minOccurs="0" maxOccurs="unbounded"/>
+				</xsd:sequence>
+			</xsd:extension>
+		</xsd:complexContent>
+	</xsd:complexType>
+	<xsd:element name="UOM" type="UOMType" id="oagis-id-80f57352567649128343f3249d5cff4d"/>
+</xsd:schema>

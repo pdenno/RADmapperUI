@@ -2,8 +2,8 @@
   (:require
    [app.components.config :refer [config]]
    [app.components.blob-store :as bs]
-   [app.datahike.components.auto-resolvers :refer [automatic-resolvers]]
-   [app.datahike.components.datahike :refer [datahike-connections]]
+   ;;[app.datahike.components.auto-resolvers :refer [automatic-resolvers]] ; POD FIX THIS!
+   ;;[app.datahike.components.datahike :refer [datahike-connections]]
    [app.datahike.components.delete-middleware :as delete]
    [app.datahike.components.save-middleware :as save]
    [app.model.account :as account]
@@ -13,7 +13,7 @@
    [app.model :refer [all-attributes]]
    [com.fulcrologic.rad.attributes :as attr]
    [com.fulcrologic.rad.blob :as blob]
-   [com.fulcrologic.rad.database-adapters.datomic :as datomic]
+   ;;[com.fulcrologic.rad.database-adapters.datomic :as datomic]
    [com.fulcrologic.rad.form :as form]
    [com.fulcrologic.rad.pathom :as pathom]
    [mount.core :refer [defstate]]
@@ -35,8 +35,8 @@
   :start
   (pathom/new-parser config
     [(attr/pathom-plugin all-attributes)
-     (form/pathom-plugin save/middleware delete/middleware)
-     (datomic/pathom-plugin (fn [_env] {:production (:main datahike-connections)}))
+     ;;(form/pathom-plugin save/middleware delete/middleware)
+     ;;(datomic/pathom-plugin (fn [_env] {:production (:main datahike-connections)}))
      (blob/pathom-plugin bs/temporary-blob-store {:files         bs/file-blob-store
                                                   :avatar-images bs/image-blob-store})
      {::p/wrap-parser
@@ -47,7 +47,7 @@
             (if (and (map? env) (seq tx))
               (parser env tx)
               {}))))}]
-    [automatic-resolvers
+    [;automatic-resolvers
      form/resolvers
      (blob/resolvers all-attributes)
      account/resolvers

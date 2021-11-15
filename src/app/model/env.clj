@@ -2,20 +2,22 @@
   (:require
    [mount.core         :refer [defstate args]]
    [clojure.java.io    :as io]
-;   [cprop.core         :refer [load-config]] 
-;   [cprop.source       :as source]
+   [cprop.core         :refer [load-config]] 
+   [cprop.source       :as source]
    [taoensso.timbre    :as log]))
 
-;;; POD This file is NOT USED. 
 
-#_(defn hi-props []
+(defn hi-props []
   (let [tmp-dir (str (System/getProperty "user.home") "/tmp/mapper/")]
     (io/make-parents (str tmp-dir "foo.txt"))
-    {:tmp-dir tmp-dir}))
+    {:tmp-dir tmp-dir
+     :schema-db {:store {:backend :file :path "resources/databases/schemas"}
+                 :rebuild-db? false
+                 :schema-flexibility :write}}))
 
 ;;; env is the mount/state map tracking details of the running environment including
 ;;; environment variables, java-class-path and things from the env/{prod|dev|test/}/config.env file. 
-#_(defstate env
+(defstate env
   :start
   (do (log/info "Loading config")
       (load-config ; https://github.com/tolitius/cprop#setting-the-conf-system-property

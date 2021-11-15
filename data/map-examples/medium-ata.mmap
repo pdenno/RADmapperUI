@@ -1,0 +1,53 @@
+transform BPCInvoice2OAGIS {
+  source  "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" : $BPCI; // POD ToDO: Could be a list of variables?
+  target  "urn:oagis-10.6:Invoice"                                 : OAGISinvoice;
+  library "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" : cac;
+  library "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"     : cbc;
+  metadata {"id": "some-uuid", "version": "1.0"}};
+
+// To run this:
+// (rewrite* :mmp/MapSpec "data/map-examples/medium-ata.mmap" :file? true :execute? true)
+
+
+(
+    $BPCI := $readFile("data/messages/UBL-Invoice-2.1-Example.xml");
+    $SS   := $readSpreadsheet("data/spreadsheets/on-hand.xlsx", "on-hand");
+
+{"Invoice":
+ [{"InvoiceHeader":
+   [{"ID": $BPCI.cbc_ID},
+    {"DocumentIDSet": {"ID": $BPCI.cbc_UUID,
+                       "typeCode": "ToDo",
+                       "DocumentDateTime": ($BPCI.cbc_IssueDate & " " & $BPCI.cbc_IssueTime),
+                       "Note": $BPCI.cbc_Note}},
+    {"DocumentReference": {"ID": $BPCI.cac_ReceiptDocumentReference.cbc_ID}},
+    {"Status":            {"Reason": $BPCI.CreditNote.cac_Response.cbc_Description}}, // ??? I don't see CreditNote.
+    {"EffectiveTimePeriod":  $BPCI.cac_InvoicePeriod},
+    {"StartDateTime":        $BPCI.cac_InvoicePeriod.cbc_StartDate},
+    {"EndDateTime":          $BPCI.cac_InvoicePeriod.cbc_EndDate}, // Example: $sum(Account.Order.Product.(Price * Quantity))
+    {"TotalAmount":          $sum($BPCI.cac_InvoiceLine.(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))} // NOT ... .$sum()
+    {"TotalReturned":        $sum($filter($BPCI.cac_InvoiceLine,
+					  function($v,$i,$a)  { $v.cbc_InvoicedQuantity < 0 })
+				  .(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))}
+    {"SpreadsheetQtyOnHand": $sum($SS.O_H__Qty_)}
+   ]},
+  {"SupplierParty":
+   {"ID":        $BPCI.cac_AccountingSupplierParty.cac_Party.cac_PartyIdentification.cbc_ID
+              or $BPCI.cac_AccountingSupplierParty.cac_Party.cac_PartyLegalEntity.cbc_CompanyID,
+    "Name": $BPCI.cac_AccountingSupplierParty.cac_Party.cac_PartyLegalEntity.cbc_RegistrationName}},
+  {"CustomerParty": {"BuyerContact": {"ID": $BPCI.cbc_BuyerReference}}},
+  {"PurchaseOrderReference":
+   {"ID": $BPCI.cac_OrderReference.cbc_ID
+    "DocumentIDSet": {"ID": $BPCI.cac_OrderReference.cbc_SalesOrderID,
+		      "typeCode": "guess", // "Fixed value 'Supplier Order Number', indicating the value is identifier of a referenced sales order, issued by the Seller."
+		      "DocumentDateTime": $BPCI.cac_OrderReference.cbc_IssueDate}}},
+  {"ContractReference": {"ID": $BPCI.cac_ContractDocumentReference.cbc_ID,
+			 "Status": {"EffectiveTimePeriod":
+				    {"StartDateTime": $BPCI.cac_ContractDocumentReference.cac_Period.cbc_StartDate,
+				     "EndDateTime":   $BPCI.cac_ContractDocumentReference.cac_Period.cbc_EndDate}}}}
+  {"Payment":
+   {"PaymentTerm":
+    {"Description": $BPCI.cac_PaymentTerms.cbc_Note,
+     "DueDateTime": $BPCI.cbc_DueDate,
+     "typeCode":    $BPCI.cbc_InvoiceTypeCode}}}]}
+)   

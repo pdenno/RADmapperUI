@@ -1,0 +1,69 @@
+// <thing> : <its type>
+// Note: ':' in xml namespace qualified tag names is replaced by '_'. For example cac:InvoiceLine --> cac_InvoiceLine.
+//
+// <object>.<property>
+// <object>.<function name>(<argument>...)
+// /<name-or-var>/<name-or-var>...    
+//
+// [<exp> for <var> in <exp>]
+// [<exp> for <var> in <exp> where <exp>]
+// map(var, exp), filter(var, exp), reduce(init, var, exp)
+
+// source <schema name string> : <new type name>;
+// target <schema name string> : <new type name>;
+// instance <new var name> : <type name>;
+
+// {<exp>...} Stuff that is going to be created and returned. 
+
+// def <new function name> : <return type> { <exp> }
+// let <var> <exp> in <exp>
+
+transformation BPCInvoice2OAGIS {
+  source  "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" : BPCinvoice; // Actually should usethe BPC profile...TO DO. 
+  target  "urn:oagis-10.6:Invoice"                                 : OAGISinvoice;                                
+  library "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" : UBLcac;
+  library "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"     : UBLcbc;  
+  metadata {id : "some-uuid", version : "1.0"};
+
+  bpci : BPCinvoice;  // mapper.exe --bpci <some source message file>  <this transformation file>
+  one  : int = 1;     // Just for demonstration, a local variable. 
+
+  top relation invoice2invoiceMap (bpci : BPCinvoice) : OAGISinvoice.Invoice  // top relation's arguments are established above.
+    "Map the whole BPC Invoice to an OAGIS Invoice."
+
+    { bpci.BPC2InvoiceHeaderMap();       // BPCinvoice has no header.
+      [BPC2InvoiceLineMap(line) for line in [x for x in children(bpci) where type(x) == UBLcac.InvoiceLine]];
+    }
+  // Some alternative syntax for the 'list comprehension'.
+  // bpc.children().filter(x, x.type() == UBLcac.InvoiceLine).map(y, BPC2InvoiceLine(y))           
+  // [BPC2InvoiceLine(line) for line in bpc.children().filter(x, x.type() == UBLcac.InvoiceLine)]  
+
+  relation  BPC2InvoiceHeaderMap (invoice : BPCinvoice.Invoice) : OAGISinvoice.Invoice.InvoiceHeader
+    "Pull things out of the BPC invoice to create the OAGIS InvoiceHeader."
+
+    //alias OAGISinvoice/Invoice/InvoiceHeader ih;  // ???? alias is useful? Could be inferred from type.
+    //interestingParties : [type] = [UBLcac.SupplierParty, UBLcac.CustomerParty];
+    interestingParties : list of type = [UBLcac.SupplierParty, UBLcac.CustomerParty];
+  {    
+    ID                = invoice.cbc_id;
+    DocumentIDSet     = invoice.BPC2DocumentSetMap();
+    DocumentDateTime  = dateTimeFn(invoice.cbc_IssueDate, invoice.cbc_IssueTime);
+    DocumentReference = invoice.cac_ReceiptDocumentReference.cbc_id or
+                        invoice.cac_DespatchDocumentReference.cbc_id;
+   [party.PartyMap() for party in [x for x in bpci.children() where interestingParties.contains?(x.type())]]
+  }
+
+  relation PartyMap (party : UBLcac.Party) : OAGIS.PartyType // POD I'm guessing on the types. 
+  {
+  }  
+
+  relation BPC2InvoiceLineMap (line : BPCinvoice.cac_InvoiceLine) : OAGISinvoice.InvoiceLine
+  {
+  }
+
+  function dateTimeFn(date : string, time : string) :  xsd.dateTime // POD not string in UBL, right?
+    "Return some ISO datetime for the argument date and time string."
+  {
+   return date + "-|-" + time; //POD go look it up!
+  }   	
+}

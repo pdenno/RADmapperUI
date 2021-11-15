@@ -1,0 +1,304 @@
+(ns app.model.builtins
+  "Built-in functions implementing the expression language for the mapping language.
+   Functions with names beginning with a $ are available to the user (e.g. $filter).
+   Others (such as bi/access and bi/strcat) implement other parts of the expression language
+   but are not available directly to the user except through the operators (e.g. the dot, and &
+   respectively for navigation to a property and concatenation."
+  (:require
+   [app.model.util               :as util]
+   [clojure.string               :as str]
+   [clojure.walk                 :as walk]
+   [dk.ative.docjure.spreadsheet :as ss]
+   [taoensso.timbre              :as log]))
+
+;;; POD ToDo: Replace the body of the higher level functions with a macro. (Maybe?)
+
+;;;======================================================================================
+;;;=========================The explicit ones ===========================================
+(defn $number
+  " * Numbers are unchanged
+    * Strings that contain a sequence of characters that represent a legal JSON number are converted to that number
+    * Boolean true casts to 1, Boolean false casts to 0
+    All other values cause an error to be thrown."
+  [v]
+  (cond (number? v) v
+        (string? v) (let [n (read-string v)]
+                      (if (number? n)
+                        n
+                        (throw (ex-info "Cannot be cast to a number:" {:value v}))))
+        (boolean? v) (if v 1 0)
+        :else (throw (ex-info "Cannot be cast to a number:" {:value v}))))
+
+(defn $sum [v]
+  (if (and (vector? v) (every? number? v))
+    (apply + v)
+    (log/warn "In $sum, argument does not look like a vector of numbers.")))
+
+;;;----------------- Higher Order Functions --------------------------------
+(defn $map
+  "Signature: $map(array, function)
+
+   Returns an array containing the results of applying the function parameter to each value in the array parameter.
+   The function that is supplied as the second parameter must have the following signature:
+   function(value [, index [, array]])
+   Each value in the input array is passed in as the first parameter in the supplied function.
+   The index (position) of that value in the input array is passed in as the second parameter, if specified.
+   The whole input array is passed in as the third parameter, if specified.
+
+   Example: $map([1..5], $string) => ['1', '2', '3', '4', '5']"
+  [coll func]
+  (let [nvars  (-> func meta :params count)]
+    (cond
+      (== nvars 3)
+      (loop [c coll, i 0, r []]
+        (if (empty? c)
+          r
+          (recur (rest c) (inc i) (conj r (func (first c) i coll)))))
+      (== nvars 2)
+      (loop [c coll, i 0, r []]
+        (if (empty? c)
+          r
+          (recur (rest c) (inc i) (conj r (func (first c) i)))))
+      (== nvars 1)
+      (loop [c coll, r []]
+        (if (empty? c)
+          r
+          (recur (rest c) (conj r (func (first c))))))
+      :else (throw (ex-info "$map expects a function of 1 to 3 parameters:"
+                            {:vars (-> func meta :params)})))))
+
+;;; (bi/$filter [1 2 3 4] (with-meta (fn [v i a] (when (even? v) v)) {:params {:val-var 'v :index-var 'i :array-var 'a}}))
+(defn $filter
+  "Return a function for the argument form."
+  [coll func]
+  (let [nvars (-> func meta :params count)]
+    (cond
+      (== nvars 3)
+      (loop [c coll, i 0, r []]
+        (if (empty? c)
+          r
+          (let [val (when (func (first c) i coll) (first c))]
+            (recur (rest c), (inc i), (if val (conj r val) r)))))
+      (== nvars 2)
+      (loop [c coll, i 0, r []]
+        (if (empty? c)
+          r
+          (let [val (when (func (first c) i) (first c))]
+            (recur (rest c), (inc i) (conj (if val (conj r val) r))))))
+      (== nvars 1)
+      (loop [c coll, r []]
+        (if (empty? c)
+          r
+          (let [val (when (func (first c)) (first c))]
+            (recur (rest c) (if val (conj r val) r)))))
+      :else (throw (ex-info "$filter expects a function of 1 to 3 parameters:"
+                            {:vars (-> func meta :params)})))))
+
+(defn $reduce
+  "Signature: $reduce(array, function [, init])
+
+  Returns an aggregated value derived from applying the function parameter successively to each value in array in combination
+  with the result of the previous application of the function.
+
+  The function must accept at least two arguments, and behaves like an infix operator between each value within the array.
+  The signature of this supplied function must be of the form:
+  myfunc($accumulator, $value[, $index[, $array]])
+
+  Example:   ( $product := function($i, $j){$i * $j};
+               $reduce([1..5], $product)
+             )
+  This multiplies all the values together in the array [1..5] to return 120.
+
+  If the optional init parameter is supplied, then that value is used as the initial value in the aggregation (fold) process.
+  If not supplied, the initial value is the first value in the array parameter"
+  [coll func]
+  (let [nvars  (-> func meta :params count)]
+    (cond
+      (== nvars 4)
+      (loop [c (rest coll), i 0, r (first coll)]
+        (if (empty? c)
+          r
+          (let [val (func r (first c) i coll)]
+            (recur (rest c), (inc i), val))))
+      (== nvars 3)
+      (loop [c (rest coll), i 0, r (first coll)]
+        (if (empty? c)
+          r
+          (let [val (func r (first c) i)]
+            (recur (rest c), (inc i), val))))
+      (== nvars 2)
+      (loop [c (rest coll), r (first coll)]
+        (if (empty? c)
+          r
+          (let [val (func r (first c))]
+            (recur (rest c) val))))
+      :else
+      (throw (ex-info "$reduce expects a function of 2 to 4 arguments:"
+                      {:vars (-> func meta :params)})))))
+
+(defn $single
+  "See http://docs.jsonata.org/higher-order-functions
+   Signature: $single(array, function)
+
+   Returns the one and only one value in the array parameter that satisfy the function predicate
+   (i.e. function returns Boolean true when passed the value). Throws an exception if the number
+   of matching values is not exactly one.
+
+   The function that is supplied as the second parameter must have the following signature:
+   function(value [, index [, array]])
+
+   Each value in the input array is passed in as the first parameter in the supplied function.
+   The index (position) of that value in the input array is passed in as the second parameter,
+   if specified. The whole input array is passed in as the third parameter, if specified."
+  [coll func]
+  (let [nvars  (-> func meta :params count)]
+    (cond
+      (== nvars 3)
+      (loop [c coll, i 0, r false]
+        (cond r r
+              (empty? c) false
+              :else (recur (rest c) (inc i) (func (first c) i coll)))))
+      (== nvars 2)
+      (loop [c coll, i 0, r false]
+        (cond r r
+              (empty? c) false
+              :else (recur (rest c) (inc i) (func (first c) i))))
+      (== nvars 1)
+      (loop [c coll, r false]
+        (cond r r
+              (empty? c) false
+              :else (recur (rest c) (func (first c)))))
+      :else (throw (ex-info "$single expects a function of 1 to 3 parameters:"
+                            {:vars (-> func meta :params)}))))
+
+(def diag (atom nil))
+
+;;;======================================================================================
+;;;======================== The ones that are operators =================================
+;;; BTW, the reason I don't do ordinary 'entity' encoding (like with datalog) is that
+;;; some 'properties' have metadata. (That is, some xml/elements have xml/attributes.) 
+(defn access
+  "The JSONata . operator; it does an implicit map over the property."
+  [obj prop]
+  (letfn [(get-one [obj prop]
+            (if (contains? obj prop)
+              (get obj prop)
+              (log/warn "Object does not contain property" prop)))]
+    ;; Could be a vector of content but also could be a vector of vectors of content.
+    ;; The latter because of JSONata's implicit 'map over' semantics. Don't go deeper.
+    (let [res (if (vector? obj)
+                (if (every? vector? obj)                                     ; then 'map over'
+                  (reduce (fn [r elem]
+                            (into r (mapv #(get-one % prop) (filter #(contains? % prop) elem))))
+                          []
+                          obj)
+                  (mapv #(get-one % prop) (filter #(contains? % prop) obj))) ; else usual 'complex content'
+                (get-one obj prop))]
+      ;; 2021-06-15 was just (if (> (count res) 1) res (first res)))))
+      ;; But that didn't work for {"InvoiceTotal": $sum($Sales.(Unit_Price * Qty))} ; POD investigate or remove this comment.
+      (cond (map? res) res,
+            (and (vector? res) (> (count res) 1)) res,
+            (vector? res) (first res)
+            :else res))))
+      
+(defn ensure-vec [x] (if (vector? x) x (vector x)))
+
+;;; (rewrite-for-primary-fn '(* :C (bi/access :D :E)) '_myarg) ==> (* (bi/access _myarg :C) (bi/access (bi/access _myarg :D) :E))
+;;; POD Does it make more sense to try to avoid the need for this by catching it in mm2clj?
+(defn rewrite-for-primary-fn
+  "Primary-fn body as produced by rewrite doesn't explicitly reference the variable bound
+   to the object on which the body is applied. This makes those references explicit.
+   For example: (* :C (bi/access :D :E))) ==>
+                (* (bi/access _arg :C) (bi/access (bi/access _arg :D) :E))."
+  [body bind-var]
+  (walk/postwalk
+   (fn [x]
+     (if (seq? x)
+       `(~(nth x 0)
+         ~@(if (= (nth x 0) 'bi/access)
+             (list `(bi/access ~bind-var ~(nth x 1)) (nth x 2))
+             (map #(if (keyword? %)
+                     (list 'bi/access bind-var %)
+                     %)
+                  (rest x))))
+       x))
+   body))
+
+
+;;; (macroexpand-1 '(bi/primary-fn $Sales (* :Unit_Price :Qty)))
+;;; (macroexpand-1 '(bi/primary-fn (bi/access :A :B) (* :C :D)))
+;;; ==> (mapv (fn [parg91406] (* (bi/access parg91406 :C) (bi/access parg91406 :D)))
+;;;           (app.model.builtins/ensure-vec (bi/access :A :B)))
+(defmacro primary-fn
+  [arg-form body]
+  (let [param (gensym "parg")]
+    `(mapv (fn [~param] ~(rewrite-for-primary-fn body param))
+           (ensure-vec ~arg-form))))
+
+(defn strcat
+  "The JSONata & operator."
+  [& objs]
+  (apply str objs))
+
+;;;=================== Extended (not part of JSONata) functions ================================
+;;; POD Currently assumes XML.
+(defn $readFile
+  "Read a file of JSON or XML, creating a map."
+  [fname]
+  (-> fname util/read-xml :xml/content first :xml/content util/simplify-xml))
+
+(defn rewrite-sheet-for-mapper
+  "Reading a sheet returns a vector of maps in which the first map is assumed to
+   be a header. The names of the columns (map keys) uses the conventional :A,:B,:C,...
+   This returns a vector with the header element removed and the other content
+   mapped to the corresponding keywordized values of the header element."
+  [sheet]
+  (let [[header & content] sheet
+        key-header (reduce-kv (fn [res k v] (assoc res k (-> (str/replace v #"[\s+,\.+]" "_") keyword)))
+                              {}
+                              header)]
+    (mapv #(reduce-kv (fn [res k v]
+                        (assoc res (get key-header k) v))
+                      {}
+                      %)
+          content)))
+
+(defn transpose-sheet
+  "Argument is a vector of maps such as returned from ss/select-columns.
+   Result transposes those, producing a single map:
+   [{:A 'Our Company Name',    :B 'Acme Supply'}
+    {:A 'Our Company Address', :B '123 Mockinbird Lane, Ocean City, MD, 20878'}]
+    ==>
+    {'Our Company Name':    'Acme Supply'
+     'Our Company Address': '123 Mockingbird Lane, Ocean City, MD, 20878'}
+   Note that this assumes only two comumns :A and :B where :A is a key and :B is a value.
+   Thus the values in :A should be unique!"
+  [in-map]
+  (->> (reduce (fn [res m] (assoc res (:A m) (:B m))) {} in-map)
+       (reduce-kv (fn [res k v] (assoc res (-> (str/replace k #"[\s+,\.+]" "_") keyword) v))
+                  {})))
+
+(defn $readSpreadsheet
+  "Read the .xlsx and make a clojure map for each row. No fancy names, just :A,:B,:C,...!"
+  ([filename sheet-name] ($readSpreadsheet filename sheet-name false))
+  ([filename sheet-name invert?]
+   (when-let [sheet (->> (ss/load-workbook filename) (ss/select-sheet sheet-name))]
+     (let [row1 (mapv ss/read-cell (-> sheet ss/row-seq first ss/cell-seq ss/into-seq))
+           len  (loop [n (dec (-> sheet ss/row-seq first .getLastCellNum))]
+                  (cond (= n 0) 0,
+                        (not (nth row1 n)) (recur (dec n)),
+                        :else (inc n)))
+           keys (map keyword (take len (util/string-permute "ABCDEFGHIJKLMNOPQRSTUVWXYZ")))
+           raw (ss/select-columns (zipmap keys keys) sheet)]
+       (if invert?
+         (transpose-sheet raw)
+         ;; POD This is all sort of silly. Can we access cells a better way?
+         (rewrite-sheet-for-mapper raw))))))
+
+;;; https://jamboard.google.com/d/1gGqAiFypOT0Jot0h8j-y_Rrd23srGCucX19S7bBBeqg/viewer               
+;;; blah, blah, blah $h$4.  blah, $d$1 (heading) 
+
+[{:Material_Item_No_ "BIND-ARAM", :O_H__Qty_ 2899.0} ; Heading
+ {:Material_Item_No_ "F-11567", :O_H__Qty_ 893.0}    ; data 
+ {:Material_Item_No_ "F-13567", :O_H__Qty_ 521.0}
+ {:Material_Item_No_ "F-16975", :total 19.0}]

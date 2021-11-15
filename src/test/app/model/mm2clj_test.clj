@@ -1,0 +1,68 @@
+(ns app.model.mm2clj-test
+  "Test the rewrite of parse trees. m2c/rewrite* is a toplevel function"
+  (:require
+   [app.model.mm2clj   :as m2c]
+   [app.model.mmp      :as mmp]
+   [clojure.test       :refer  [deftest is testing]]))
+
+(deftest whole-spec-no-error
+  (testing "Whole file translation"
+    (is (= {:Invoice
+            [{:InvoiceHeader
+              [{:ID "TOSL108"}
+               {:DocumentIDSet {:ID nil, :typeCode "ToDo", :DocumentDateTime "2009-12-15 ", :Note "Ordered in our booth at the convention."}}
+               {:DocumentReference {:ID nil}}
+               {:Status {:Reason nil}}
+               {:EffectiveTimePeriod [{:cbc_StartDate "2009-11-01"} {:cbc_EndDate "2009-11-30"}]}
+               {:StartDateTime "2009-11-01"}
+               {:EndDateTime "2009-11-30"}
+               {:TotalAmount 1436.5}
+               {:TotalReturned -28.96}
+               {:SpreadsheetQtyOnHand 4332.0}]}
+             {:SupplierParty {:ID "Supp123", :Name "The Sellercompany Incorporated"}}
+             {:CustomerParty {:BuyerContact {:ID nil}}}
+             {:PurchaseOrderReference {:ID 123, :DocumentIDSet {:ID nil, :typeCode "guess", :DocumentDateTime nil}}}
+             {:ContractReference {:ID "Contract321", :Status {:EffectiveTimePeriod {:StartDateTime nil, :EndDateTime nil}}}}
+             {:Payment {:PaymentTerm {:Description "Penalty percentage 10% from due date", :DueDateTime nil, :typeCode 380}}}]}
+           (m2c/rewrite* :mmp/MapSpec "data/map-examples/medium-ata.mmap" :file? true :execute? true)))))
+
+(deftest executable-with-no-preamble
+  (testing "the most you can do without files and knowledge of schema (i.e. no preamble, but maybe globals)."
+    (is (= [2 3 4 5 6] (m2c/rewrite* :mmp/MapSpec "($inc := function($i)    {$i + 1};  $map([1..5], $inc))"    :execute? true)))
+    (is (= 15          (m2c/rewrite* :mmp/MapSpec "($add := function($i, $j){$i + $j}; $reduce([1..5], $add))" :execute? true)))))
+
+
+(deftest expression-rewrites
+  (testing "Some expressions translation to clj"
+    (is (= '(+ 1 2)                                      (m2c/rewrite* :mmp/exp "1 + 2" :rewrite? true)))
+    (is (= '(clojure.core/range 1 (clojure.core/inc 5))  (m2c/rewrite* :mmp/exp "[1..5]" :rewrite? true)))
+    (is (= '(bi/aref :A 1)                               (m2c/rewrite* :mmp/exp "A[1]"  :rewrite? true)))
+    (is (= '(bi/$sum (bi/access :BPCI :cac_InvoiceLine)) (m2c/rewrite* :mmp/exp "$sum(BPCI.cac_InvoiceLine)" :rewrite? true))) ; But of course BPCI would be a global.
+    (is (= '(bi/primary-fn (bi/access :A :B) (* :C :D))  (m2c/rewrite* :mmp/exp "A.B.(C * D)" :rewrite? true)))
+    (is (= '(clojure.core/-> (clojure.core/fn [$v $i $a] (< (bi/access $v :cbc_InvoicedQuantity) 0))
+                             (clojure.core/with-meta {:params '[$v $i $a], :body '(< (bi/access $v :cbc_InvoicedQuantity) 0)}))
+           (m2c/rewrite* :mmp/ata-fn "function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }" :rewrite? true)))
+    (is (= '(clojure.core/fn [] (clojure.core/let [$inc (clojure.core/-> (clojure.core/fn [$v] (+ $v 1)) (clojure.core/with-meta {:params '[$v], :body '(+ $v 1)}))]
+                                  (bi/$map [1 2 3] $inc)))
+           (m2c/rewrite* :mmp/MapSpec "($inc := function($v) { $v + 1}; $map([1, 2, 3], $inc))" :rewrite? true)))
+    (is (= '(bi/$sum
+             (bi/access
+              (bi/access
+               (bi/$filter
+                (bi/access :BPCI :cac_InvoiceLine)
+                (clojure.core/-> (clojure.core/fn [$v $i $a] (< (bi/access $v :cbc_InvoicedQuantity) 0)) (clojure.core/with-meta {:params '[$v $i $a], :body '(< (bi/access $v :cbc_InvoicedQuantity) 0)})))
+               :cac_Price)
+              :cbc_PriceAmount))
+           (m2c/rewrite* :mmp/exp "$sum($filter(BPCI.cac_InvoiceLine, function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }).cac_Price.cbc_PriceAmount)" :rewrite? true)))
+    (is (= '(bi/primary-fn
+             (bi/$filter
+              (bi/access :BPCI :cac_InvoiceLine)
+              (clojure.core/-> (clojure.core/fn [$v $i $a] (< (bi/access $v :cbc_InvoicedQuantity) 0)) (clojure.core/with-meta {:params '[$v $i $a], :body '(< (bi/access $v :cbc_InvoicedQuantity) 0)})))
+             (* (bi/access :cac_Price :cbc_PriceAmount) :cbc_InvoicedQuantity))
+           (m2c/rewrite* :mmp/exp "$filter(BPCI.cac_InvoiceLine, function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }).(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))" :rewrite? true)))
+    (is (= '(bi/$sum (bi/primary-fn (bi/access :BPCI :cac_InvoiceLine) (bi/access :cac_Price :cbc_PriceAmount)))
+           (m2c/rewrite* :mmp/exp "$sum(BPCI.cac_InvoiceLine.(cac_Price.cbc_PriceAmount))" :rewrite? true)))
+    (is (= '(bi/$sum (bi/primary-fn (bi/access :BPCI :cac_InvoiceLine) (bi/$number (bi/access :cac_Price :cbc_PriceAmount))))
+           (m2c/rewrite* :mmp/exp "$sum(BPCI.cac_InvoiceLine.($number(cac_Price.cbc_PriceAmount)))" :rewrite? true)))
+    (is (= '(bi/$sum (bi/primary-fn (bi/access :BPCI :cac_InvoiceLine) (* (bi/access :cac_Price :cbc_PriceAmount) :cbc_InvoicedQuantity)))
+           (m2c/rewrite* :mmp/exp "$sum(BPCI.cac_InvoiceLine.(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))" :rewrite? true)))))

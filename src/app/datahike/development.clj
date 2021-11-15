@@ -14,7 +14,8 @@
 ;    [com.fulcrologic.rad.resolvers :as res]
     [mount.core :as mount]
     [taoensso.timbre :as log]
-    [datomic.api :as d]
+    ;;[datomic.api :as d]
+    [datahike.api  :as d]
     [com.fulcrologic.rad.attributes :as attr]
     [com.fulcrologic.rad.type-support.date-time :as dt]))
 

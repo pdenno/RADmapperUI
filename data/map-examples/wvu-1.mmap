@@ -1,0 +1,21 @@
+transform WVUdemo {
+  source  "urn:user:spreadsheet" : $General;
+  source  "urn:user:spreadsheet" : $Sales;   
+  target  "urn:oagis-10.6:Invoice" : OAGISinvoice;
+  metadata {"id": "some-uuid", "version": "1.0"}};
+
+// To run this:
+// (rewrite* :mmp/MapSpec "data/map-examples/wvu-1.mmap" :file? true :execute? true)
+
+(
+    $General := $readSpreadsheet("data/spreadsheets/ExampleInvoiceInfo.xlsx", "General Info", true);
+    $Sales   := $readSpreadsheet("data/spreadsheets/ExampleInvoiceInfo.xlsx", "Sales Info");    
+
+{"Invoice":
+ [{"InvoiceHeader":
+  [{"SupplierParty":
+	{"ID"     : $General.Our_Company_Name,
+         "Address": $General.Our_Company_Address}}
+    {"InvoiceTotal": $sum($Sales.(Unit_Price * Qty))}
+    ]}]}
+)

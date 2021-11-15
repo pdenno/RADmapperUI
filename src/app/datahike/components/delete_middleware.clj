@@ -1,5 +1,5 @@
 (ns app.datahike.components.delete-middleware
-  (:require
-    [com.fulcrologic.rad.database-adapters.datomic :as datomic]))
+  #_(:require
+   [com.fulcrologic.rad.database-adapters.datomic :as datomic]))
 
-(def middleware (datomic/wrap-datomic-delete))
+#_(def middleware (datomic/wrap-datomic-delete))

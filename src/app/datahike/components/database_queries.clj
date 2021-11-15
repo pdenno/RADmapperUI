@@ -1,9 +1,9 @@
 (ns app.datahike.components.database-queries
   (:require
-   [com.fulcrologic.rad.database-adapters.datomic :as datomic]
-   [datomic.api :as d]
-   ;;[datahike.api                 :as d]
-   ;;[datahike.pull-api            :as dp]
+   ;;[com.fulcrologic.rad.database-adapters.datomic :as datomic]
+   ;;[datomic.api :as d]
+   [datahike.api                 :as d]
+   [datahike.pull-api            :as dp]
    [taoensso.timbre :as log]
    [taoensso.encore :as enc]))
 
@@ -11,7 +11,7 @@
 
 (defn get-all-accounts
   [env query-params]
-  (if-let [db (some-> (get-in env [::datomic/databases :production]) deref)]
+  (if-let [db (some-> (get-in env [:datahike/databases :production]) deref)]
     (let [ids (if (:show-inactive? query-params)
                 (d/q [:find '[?uuid ...]
                       :where
@@ -26,7 +26,7 @@
 
 (defn get-all-items
   [env {:category/keys [id]}]
-  (if-let [db (some-> (get-in env [::datomic/databases :production]) deref)]
+  (if-let [db (some-> (get-in env [:datahike/databases :production]) deref)]
     (let [ids (if id
                 (d/q '[:find [?uuid ...]
                        :in $ ?catid
@@ -41,7 +41,7 @@
     (log/error "No database atom for production schema!")))
 
 (defn get-customer-invoices [env {:account/keys [id]}]
-  (if-let [db (some-> (get-in env [::datomic/databases :production]) deref)]
+  (if-let [db (some-> (get-in env [:datahike/databases :production]) deref)]
     (let [ids (d/q '[:find [?uuid ...]
                      :in $ ?cid
                      :where
@@ -53,7 +53,7 @@
 
 (defn get-all-invoices
   [env query-params]
-  (if-let [db (some-> (get-in env [::datomic/databases :production]) deref)]
+  (if-let [db (some-> (get-in env [:datahike/databases :production]) deref)]
     (let [ids (d/q [:find '[?uuid ...]
                     :where
                     ['?dbid :invoice/id '?uuid]] db)]
@@ -62,7 +62,7 @@
 
 (defn get-invoice-customer-id
   [env invoice-id]
-  (if-let [db (some-> (get-in env [::datomic/databases :production]) deref)]
+  (if-let [db (some-> (get-in env [:datahike/databases :production]) deref)]
     (d/q '[:find ?account-uuid .
            :in $ ?invoice-uuid
            :where
@@ -73,7 +73,7 @@
 
 (defn get-all-categories
   [env query-params]
-  (if-let [db (some-> (get-in env [::datomic/databases :production]) deref)]
+  (if-let [db (some-> (get-in env [:datahike/databases :production]) deref)]
     (let [ids (d/q '[:find [?id ...]
                      :where
                      [?e :category/label]
@@ -82,7 +82,7 @@
     (log/error "No database atom for production schema!")))
 
 (defn get-line-item-category [env line-item-id]
-  (if-let [db (some-> (get-in env [::datomic/databases :production]) deref)]
+  (if-let [db (some-> (get-in env [:datahike/databases :production]) deref)]
     (let [id (d/q '[:find ?cid .
                     :in $ ?line-item-id
                     :where
@@ -95,7 +95,7 @@
 
 (defn get-login-info
   "Get the account name, time zone, and password info via a username (email)."
-  [{::datomic/keys [databases] :as env} username]
+  [{:datahike/keys [databases] :as env} username]
   (enc/if-let [db @(:production databases)]
     (d/pull db [:account/name
                  {:time-zone/zone-id [:db/ident]}
