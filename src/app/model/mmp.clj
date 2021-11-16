@@ -417,8 +417,7 @@
         ?ps)
       (assoc-in ?ps [:local 0 :bound-vars] [])
       (if (= \( (:tkn ?ps)) ; "let body" or primary
-        (let [whole-tvec (token-vec ?ps)
-              whole-tvec-size (count whole-tvec)]
+        (let [whole-tvec (token-vec ?ps)]
           (if-let [balance-pos (find-balanced-pos whole-tvec \))]
             (let [tvec (subvec whole-tvec 0 (inc balance-pos))]
                (loop [ps (eat-token ?ps \()

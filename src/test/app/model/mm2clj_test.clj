@@ -31,7 +31,6 @@
     (is (= [2 3 4 5 6] (m2c/rewrite* :mmp/MapSpec "($inc := function($i)    {$i + 1};  $map([1..5], $inc))"    :execute? true)))
     (is (= 15          (m2c/rewrite* :mmp/MapSpec "($add := function($i, $j){$i + $j}; $reduce([1..5], $add))" :execute? true)))))
 
-
 (deftest expression-rewrites
   (testing "Some expressions translation to clj"
     (is (= '(+ 1 2)                                      (m2c/rewrite* :mmp/exp "1 + 2" :rewrite? true)))
@@ -66,3 +65,12 @@
            (m2c/rewrite* :mmp/exp "$sum(BPCI.cac_InvoiceLine.($number(cac_Price.cbc_PriceAmount)))" :rewrite? true)))
     (is (= '(bi/$sum (bi/primary-fn (bi/access :BPCI :cac_InvoiceLine) (* (bi/access :cac_Price :cbc_PriceAmount) :cbc_InvoicedQuantity)))
            (m2c/rewrite* :mmp/exp "$sum(BPCI.cac_InvoiceLine.(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))" :rewrite? true)))))
+
+(deftest user-guide-tests
+  (testing "small code examples from the user's guide"
+   (is (= ["20898" "07010-35445" "10878"]
+          (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i1.mmp" :file? true :execute? true)))
+   (is (= ["20898" "10878"]
+          (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i2.mmp" :file? true :execute? true)))))
+
+
