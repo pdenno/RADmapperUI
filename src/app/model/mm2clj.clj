@@ -83,6 +83,7 @@
         (mmp2bi-binops obj)      (mmp2bi-binops obj)   ; Certain keywords are operators.
         (mmp-constants obj)        obj                   ; Certain keywords are constants.
         (seq? obj)                  obj ; already rewritten (POD worth tracking down?)
+        (= java.util.regex.Pattern (type obj)) obj
         :else
         (throw (ex-info (str "Don't know how to rewrite obj: " obj) {:obj obj}))))
 
@@ -131,7 +132,7 @@
 
 (defrewrite :MmMapPair
   [m]
-  `(assoc ~(-> m :key keyword) ~(rewrite (:val m))))
+  `(assoc ~(-> m :key keyword) ~(rewrite (:val m)))) ; POD maybe don't want keys to be keywords!
 
 (defrewrite :MmExp [m]
   (cond (not (:tail m)) (-> m :atom rewrite),
@@ -162,9 +163,9 @@
 (defrewrite :MmFnCall [m]
   (let [fname (:fn-name m)
         args (rewrite (:args m))]
-    (if (mmp/mm-builtin-fns (name fname))
-      `(~(symbol "bi" (name fname)) ~@args)
-      `(~fname ~@args))))
+    (if (mmp/mm-builtin-fns fname)
+      `(~(symbol "bi" fname) ~@args)
+      `(~(symbol fname) ~@args))))
 
 (defrewrite :MmArrayAccess [m]
   (mapv rewrite (:exprs m)))

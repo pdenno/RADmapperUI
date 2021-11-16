@@ -13,6 +13,8 @@
 
 ;;; POD ToDo: Replace the body of the higher level functions with a macro. (Maybe?)
 
+(def RESULT "This is used to get the missing argument for a multi-arity function. See the example with $string." (atom nil))
+
 ;;;======================================================================================
 ;;;=========================The explicit ones ===========================================
 (defn $number
@@ -33,6 +35,28 @@
   (if (and (vector? v) (every? number? v))
     (apply + v)
     (log/warn "In $sum, argument does not look like a vector of numbers.")))
+
+;;; ToDo $contains(), $split(), $replace()
+;;; ToDo flags on regular expressions. /regex/flags  (the only flags are 'i' and 'm' (case insenstive, multi-line)).
+;;; (re-find #"foo" "foovar")
+(defn $match
+  "Return a JSONata-like map for the result of regex mapping.
+   Pattern is a Clojure regex."
+  [s pattern]
+  (let [result (re-find pattern s)]
+    (cond (string? result) {"match" result 
+                            "index" (str/index-of s result)
+                            "groups" []}
+          (vector? result)
+          (let [[success & groups] result]
+            {"match" success
+             "index" (str/index-of s success)
+             "groups" (vec groups)}))))
+
+(defn $string
+  "Return the argument as a string."
+  ([] ($string @RESULT))
+  ([s] (str s)))
 
 ;;;----------------- Higher Order Functions --------------------------------
 (defn $map
@@ -196,10 +220,11 @@
                 (get-one obj prop))]
       ;; 2021-06-15 was just (if (> (count res) 1) res (first res)))))
       ;; But that didn't work for {"InvoiceTotal": $sum($Sales.(Unit_Price * Qty))} ; POD investigate or remove this comment.
-      (cond (map? res) res,
-            (and (vector? res) (> (count res) 1)) res,
-            (vector? res) (first res)
-            :else res))))
+      (reset! RESULT
+              (cond (map? res) res,
+                    (and (vector? res) (> (count res) 1)) res,
+                    (vector? res) (first res)
+                    :else res)))))
       
 (defn ensure-vec [x] (if (vector? x) x (vector x)))
 
@@ -223,7 +248,6 @@
                   (rest x))))
        x))
    body))
-
 
 ;;; (macroexpand-1 '(bi/primary-fn $Sales (* :Unit_Price :Qty)))
 ;;; (macroexpand-1 '(bi/primary-fn (bi/access :A :B) (* :C :D)))

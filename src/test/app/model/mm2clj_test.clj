@@ -31,6 +31,7 @@
     (is (= [2 3 4 5 6] (m2c/rewrite* :mmp/MapSpec "($inc := function($i)    {$i + 1};  $map([1..5], $inc))"    :execute? true)))
     (is (= 15          (m2c/rewrite* :mmp/MapSpec "($add := function($i, $j){$i + $j}; $reduce([1..5], $add))" :execute? true)))))
 
+;;; (not= #"abc" #"abc") so don't bother testing things containing regular expressions.
 (deftest expression-rewrites
   (testing "Some expressions translation to clj"
     (is (= '(+ 1 2)                                      (m2c/rewrite* :mmp/exp "1 + 2" :rewrite? true)))
@@ -66,11 +67,21 @@
     (is (= '(bi/$sum (bi/primary-fn (bi/access :BPCI :cac_InvoiceLine) (* (bi/access :cac_Price :cbc_PriceAmount) :cbc_InvoicedQuantity)))
            (m2c/rewrite* :mmp/exp "$sum(BPCI.cac_InvoiceLine.(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))" :rewrite? true)))))
 
+(deftest expr-executions
+  (testing "execution of small expressions"
+    (is (= {"match" "foo", "index" 2, "groups" []}
+           (m2c/rewrite* :mmp/MapSpec "( $match(\"bbfoovar\", /foo/) )" :execute? true)))
+    (is (= {"match" "xababy", "index" 6, "groups" ["ab"]}
+           (m2c/rewrite* :mmp/MapSpec "(  $match(\"foobarxababy\",/\\d*x(ab)+y/)  )" :execute? true)))))
+
 (deftest user-guide-tests
   (testing "small code examples from the user's guide"
-   (is (= ["20898" "07010-35445" "10878"]
-          (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i1.mmp" :file? true :execute? true)))
-   (is (= ["20898" "10878"]
-          (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i2.mmp" :file? true :execute? true)))))
+    (is (= ["20898" "07010-35445" "10878"]
+           (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i1.mmp" :file? true :execute? true)))
+    (is (= ["20898" "10878"]
+           (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i2.mmp" :file? true :execute? true)))
+    #_(is (= ["20898" "10878"]
+           (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i3.mmp" :file? true :execute? true)))))
+    (is (= "123-456-7890" (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i4.mmp" :file? true :execute? true)))
 
-
+   

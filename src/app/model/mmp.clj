@@ -50,29 +50,64 @@
 (def mm-higher-fns   #{"$map" "$filter" "$single" "$reduce" "$sift"})
 (def mm-extended-fns #{"$readFile" "$readSpreadsheet"})
 
-(def mm-builtin-fns (sets/union mm-numeric-fns mm-agg-fns mm-boolean-fns mm-array-fns
+(def mm-builtin-fns (sets/union mm-numeric-fns mm-agg-fns mm-boolean-fns mm-array-fns mm-string-fns
                                 mm-object-fns mm-datetime-fns mm-higher-fns mm-extended-fns))
 (def mm-keywords (sets/union mm-keywords-basic mm-builtin-fns))
 
 (def mm-builtin-type #{:int :string})
 
 (def ^:private mm-syntactic ; chars that are valid tokens in themselves. 
-  #{\[, \], \(, \), \{, \}, \=, \,, \., \:, \;, \*, \+, \/, \-, \<, \> \% \&})
+  #{\[, \], \(, \), \{, \}, \=, \,, \., \:, \;, \*, \+, \/, \-, \<, \>, \%, \&, \\})
 
 (def ^:private mm-long-syntactic ; chars that COULD start a multi-character syntactic elements. 
-  #{\<, \>, \=, \. \:}) ; Don't put eol-comment (//) here.
+  #{\<, \>, \=, \., \:, \/}) ; Don't put eol-comment (//) here. \/ is for regex vs divide.
 
 (defrecord MmOp [name])
 (defrecord MmId [name bound?])
 (defrecord MmAtaVar [name])
 (defrecord MmEOLcomment [text])
 
+;;; (regex-from-string "/abc\\/.*/ );") 
+(defn regex-from-string 
+  "Argument starts a JS-like regex. 
+   Return a map containing the regex :tkn (java.util.regex.Pattern) and the :raw text"
+  [st]
+  (assert (str/starts-with? st "/"))
+  (let [in-len (count st)
+        raw (loop [cnt 1
+                   in (subs st 1)
+                   done? false
+                   out "/"]
+              (cond done? out
+                    (> cnt in-len) (throw (ex-info "Expected regex terminating /" {:string st}))
+                    :else (recur (inc cnt)
+                                 (if (str/starts-with? in "\\") (subs in 2) (subs in 1))
+                                 (str/starts-with? in "/")
+                                 (if (str/starts-with? in "\\") (str out "\\" (subs in 1 2)) (str out (subs in 0 1))))))]
+    {:raw raw :tkn (re-pattern (subs raw 1 (-> raw count dec)))}))
+
+;;; {:tkn \/, :line 1, :col 1}
+;;; POD This relies on the regex being in-line in a function! (e.g. $match("foovar", /foo/)).
+;;;     Should be able to stick with this basic design (looking at token queue) even for things
+;;;     like JS let re = /ab+c/;
+(defn regex-or-divide
+  "Return as :tkn either a Clojure regex or a /.
+   Unlike most lexing tasks, this one looks backward for a call
+   to any of the functions used with regex."
+  [st tkns]
+  (let [len (count tkns)]
+    (if (some #{"$match" "$contains" "$split" "$replace"}
+              (->> (subvec tkns (if (< len 4) 0 (- len 4))) (map :tkn)))
+      (regex-from-string st)
+      {:raw "/" :tkn \/})))
+                   
 ;;; POD multi-line comment (e.g. /* ... */ would go in here, sort of. 
-(defn read-long-syntactic [st ws]
+(defn read-long-syntactic [st ws tkns]
   (let [len (count st)
         c0  (nth st 0)
         c1  (and (> len 1) (nth st 1))]
     (when-let [result (cond (and (= c0 \/) (= c1 \/)) {:raw "//" :tkn :eol-comment}
+                            (= c0 \/) (regex-or-divide st tkns)
                             (and (= c0 \<) (= c1 \=)) {:raw "<=" :tkn :<=}
                             (and (= c0 \>) (= c1 \=)) {:raw ">=" :tkn :>=}
                             (and (= c0 \=) (= c1 \=)) {:raw "==" :tkn :==}
@@ -103,7 +138,7 @@
 ;;; https://www.regular-expressions.info/modifiers.html (?s) allows  .* to match all characters including line breaks. 
 (defn token-from-string
   "Return a map with keys :ws, :raw and :tkn from the front of the argument string."
-  [stream line]
+  [stream line tkns]
   (let [ws (whitesp stream)
         s (subs stream (count ws))
         c (first s)]
@@ -111,7 +146,7 @@
     (or  (and (empty? s) {:ws ws :raw "" :tkn :eof})                    ; EOF
          (when-let [[_ cm] (re-matches #"(?s)(\/\/[^\n]*).*" s)]        ; EOL comment
            {:ws ws :raw cm :tkn (->MmEOLcomment cm)})
-         (and (mm-long-syntactic c) (read-long-syntactic s ws))         ; ++, <=, == etc. 
+         (and (mm-long-syntactic c) (read-long-syntactic s ws tkns))    ; /regex-pattern/ ++, <=, == etc. 
          (and (mm-syntactic c) {:ws ws :raw (str c) :tkn c})            ; literal syntactic char.
          (when-let [[_ num] (re-matches #"(?s)(\d+(\.\d+(e[+-]?\d+)?)?).*" s)]
            {:ws ws :raw num :tkn (read-string num)}),                   ; number
@@ -119,10 +154,11 @@
            {:ws ws :raw st :tkn (read-string st)})
          (let [pos (position-break s)
                word (subs s 0 (or pos (count s)))]
-            (or 
-             (and (mm-keywords word) {:ws ws :raw word :tkn (keyword word)})
-             (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)]      ; identifer
-               {:ws ws :raw id :tkn (->MmId id nil)})))
+           (or
+            (and (mm-builtin-fns word) {:ws ws :raw word :tkn word})
+            (and (mm-keywords word) {:ws ws :raw word :tkn (keyword word)})
+            (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)]      ; identifer
+              {:ws ws :raw id :tkn (->MmId id nil)})))
          (throw (ex-info "Char starts no known token: " {:raw c :line line})))))
 
 (defn tokenize
@@ -132,7 +168,7 @@
          tkns []
          line 1
          col 1]
-    (let [lex (token-from-string s line) ; Returns a map with keys :ws :raw and :tkn.
+    (let [lex (token-from-string s line tkns) ; Returns a map with keys :ws :raw and :tkn.
           new-lines (count (re-seq #"\n" (:ws lex))) ; :ws is in front of token. 
           col (if (> new-lines 0)
                 (- (count (:ws lex)) (str/last-index-of (:ws lex) "\n"))
@@ -289,7 +325,9 @@
    :comments comments}))
 
 (defn parse-string
-  "Toplevel parsing function"
+  "Toplevel parsing function.
+  NB: This function is typically used for debugging with a literal string argument.
+  If the text is intended to have JS escape, \\, in it, it has to be escaped!"
   ([str] (parse-string :mmp/MapSpec str))
   ([tag str]
    (let [pstate (->> str tokenize make-pstate (parse tag))]
@@ -298,10 +336,24 @@
            pstate)
        pstate))))
 
+(defn esc-esc
+  "Escape characters in input are intended for the JS-like target language, not Clojure.
+   Thus this escapes them. (It duplicates backslash.)
+   I don't think this is what re-quote-replacement does!"
+  [in-str]
+  (loop [input in-str
+         output ""]
+    (if (empty? input) output
+        (recur
+         (subs input 1)
+         (if (str/starts-with? input "\\")
+           (str output "\\")
+           (str output (subs input 0 1)))))))
+
 (defn parse-file
   "Parse a whole file given a filename string."
   [filename]
-  (parse-string :mmp/MapSpec (slurp filename)))
+  (parse-string :mmp/MapSpec (-> filename slurp esc-esc)))
 
 (defn parse-ok?
   "Return true if the string parses okay."
@@ -390,8 +442,7 @@
               builtin-un-op))
 (defparse-auto :mmp/builtin-op builtin-op)
 
-(def builtin-fn-keys (->> mm-builtin-fns (map keyword) set))
-(defparse-auto :mmp/builtin-fn builtin-fn-keys)
+(defparse-auto :mmp/builtin-fn mm-builtin-fns)
 
 (defn mm-id?      [x] (instance? MmId x))
 
@@ -543,7 +594,10 @@
       
 ;;;--------------------- exp ----------------------------------------------------------
 (defn literal? [tkn]
-  (or (string? tkn) (number? tkn) (#{:true :false} tkn)))
+  (or (string? tkn)
+      (number? tkn)
+      (#{:true :false} tkn)
+      (= java.util.regex.Pattern (type tkn))))
 
 (defrecord MmExp [atom tail])
 (defrecord MmExpUnOp [uni-op atom])
@@ -605,7 +659,7 @@
           (and (= tkn \[)  close-list-pos range-pos (< range-pos close-list-pos))
           (parse :mmp/range-exp ps),                                ; <range-exp>
           (= tkn \[)  (parse :mmp/list ps)
-          (and (or (builtin-fn-keys tkn) (mm-id? tkn)) (= \( tkn2)) ; <fn-call>
+          (and (or (mm-builtin-fns tkn) (mm-id? tkn)) (= \( tkn2)) ; <fn-call>
           (parse :mmp/fn-call ps) 
           (mm-id? tkn)   (parse :mmp/ident ps),
           (literal? tkn) (parse :mmp/literal ps), 
@@ -777,7 +831,7 @@
 (defparse :mmp/fn-call
   [ps]
   (as-> ps ?ps
-    (if (builtin-fn-keys (:tkn ?ps))
+    (if (mm-builtin-fns (:tkn ?ps))
       (-> ?ps (store :fn-name :tkn) eat-token)
       (-> (parse :mmp/ident ?ps) (store :fn-name)))
     (eat-token ?ps \()
