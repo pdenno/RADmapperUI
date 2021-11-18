@@ -64,6 +64,7 @@
 
 (defrecord MmOp [name])
 (defrecord MmId [name bound?])
+(defrecord MmFieldAccess [name])
 (defrecord MmAtaVar [name])
 (defrecord MmEOLcomment [text])
 
@@ -157,8 +158,10 @@
            (or
             (and (mm-builtin-fns word) {:ws ws :raw word :tkn word})
             (and (mm-keywords word) {:ws ws :raw word :tkn (keyword word)})
-            (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)]      ; identifer
-              {:ws ws :raw id :tkn (->MmId id nil)})))
+            (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)]      ; identifers, two types.
+              (if (str/starts-with? id "$")
+                {:ws ws :raw id :tkn (->MmId id nil)}
+                {:ws ws :raw id :tkn (->MmFieldAccess id)}))))
          (throw (ex-info "Char starts no known token: " {:raw c :line line})))))
 
 (defn tokenize
@@ -445,6 +448,7 @@
 (defparse-auto :mmp/builtin-fn mm-builtin-fns)
 
 (defn mm-id?      [x] (instance? MmId x))
+(defn mm-field-access? [x] (instance? MmFieldAccess x))
 
 ;;;======================================================================================
 ;;;=============================== Message Mapper Grammar ===============================
@@ -662,9 +666,10 @@
           (and (or (mm-builtin-fns tkn) (mm-id? tkn)) (= \( tkn2)) ; <fn-call>
           (parse :mmp/fn-call ps) 
           (mm-id? tkn)   (parse :mmp/ident ps),
+          (mm-field-access? tkn) (parse :mmp/field-access ps),
           (literal? tkn) (parse :mmp/literal ps), 
           :else
-          (throw (ex-info "expected an expression, unary-op, ident, [, (, or literal" 
+          (throw (ex-info "expected an expression, unary-op, ident, field accces, [, (, or literal" 
                            {:got tkn :pstate ps})))))
 
 (defrecord MmArrayAccess [exprs])
@@ -746,6 +751,7 @@
   (and (mm-id? tkn)
        (= \$ (get (:name tkn) 0))))
 
+;;; POD I'm not sure I need both ident and ata-var! (I have also field access.)
 (defparse :mmp/ident
   [pstate]
   (let [glob? (is-bound? pstate (:tkn pstate))
@@ -753,6 +759,13 @@
     (if (mm-id? tkn)
       (-> pstate (assoc :result tkn) eat-token)
       (throw (ex-info "expected an identifier" {:got tkn :pstate pstate})))))
+
+(defparse :mmp/field-access
+  [pstate]
+  (let [tkn (:tkn pstate)]
+  (if (mm-field-access? tkn)
+    (-> pstate (assoc :result tkn) eat-token)
+    (throw (ex-info "expected an identifier" {:got tkn :pstate pstate})))))
 
 (defparse :mmp/ata-var
   [ps]
@@ -856,5 +869,3 @@
     (store ?ps :body)
     (eat-token ?ps \})
     (assoc ?ps :result (->MmAtaFn (recall ?ps :vars) (recall ?ps :body)))))
-
-

@@ -228,31 +228,23 @@
       
 (defn ensure-vec [x] (if (vector? x) x (vector x)))
 
-;;; (rewrite-for-primary-fn '(* :C (bi/access :D :E)) '_myarg) ==> (* (bi/access _myarg :C) (bi/access (bi/access _myarg :D) :E))
 ;;; POD Does it make more sense to try to avoid the need for this by catching it in mm2clj?
+;;;(bi/rewrite-for-primary-fn '(* {:type :MmFieldAccess, :name "Price"} {:type :MmFieldAccess, :name "Quantity"}) 'p13)
+;;; ==> (* (bi/access p13 "Price") (bi/access p13 "Quantity"))
 (defn rewrite-for-primary-fn
   "Primary-fn body as produced by rewrite doesn't explicitly reference the variable bound
    to the object on which the body is applied. This makes those references explicit.
-   For example: (* :C (bi/access :D :E))) ==>
-                (* (bi/access _arg :C) (bi/access (bi/access _arg :D) :E))."
+   For example: (* 'C' (bi/access 'D' 'E'))) ==>
+                (* (bi/access _arg 'C') (bi/access (bi/access _arg 'D') 'E'))."
   [body bind-var]
-  (walk/postwalk
-   (fn [x]
-     (if (seq? x)
-       `(~(nth x 0)
-         ~@(if (= (nth x 0) 'bi/access)
-             (list `(bi/access ~bind-var ~(nth x 1)) (nth x 2))
-             (map #(if (keyword? %)
-                     (list 'bi/access bind-var %)
-                     %)
-                  (rest x))))
-       x))
-   body))
+  (letfn [(rewrite-inserting-access [x]
+            (cond (and (map? x) (= :MmFieldAccess (:type x)))  `(bi/access ~bind-var ~(:name x))
+                  (seq? x)                                   (map rewrite-inserting-access x)
+                  :else                                         x))]
+    (rewrite-inserting-access body)))
 
-;;; (macroexpand-1 '(bi/primary-fn $Sales (* :Unit_Price :Qty)))
-;;; (macroexpand-1 '(bi/primary-fn (bi/access :A :B) (* :C :D)))
-;;; ==> (mapv (fn [parg91406] (* (bi/access parg91406 :C) (bi/access parg91406 :D)))
-;;;           (app.model.builtins/ensure-vec (bi/access :A :B)))
+;;; (macroexpand-1 '(bi/primary-fn $FOO (* {:type :MmFieldAccess, :name "Price"} {:type :MmFieldAccess, :name "Quantity"})))
+;;; ==> (mapv (fn [parg83539] (* (bi/access parg83539 "Price") (bi/access parg83539 "Quantity"))) (app.model.builtins/ensure-vec $FOO))
 (defmacro primary-fn
   [arg-form body]
   (let [param (gensym "parg")]
@@ -301,7 +293,7 @@
   (->> (reduce (fn [res m] (assoc res (:A m) (:B m))) {} in-map)
        (reduce-kv (fn [res k v] (assoc res (-> (str/replace k #"[\s+,\.+]" "_") keyword) v))
                   {})))
-
+;;; ($readSpreadsheet 
 (defn $readSpreadsheet
   "Read the .xlsx and make a clojure map for each row. No fancy names, just :A,:B,:C,...!"
   ([filename sheet-name] ($readSpreadsheet filename sheet-name false))

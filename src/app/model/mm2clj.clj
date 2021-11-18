@@ -17,15 +17,20 @@
 
 (declare rewrite*)
 
+;;; ToDo:
+;;;   - Investigate Small Clojure Interpreter.
+;;;   - Look into why you can't do (defrewriter \. ...) That is, use something other than a keyword for the tag.
+
+
 ;;; Similar to mmp/defparse except that it serves no role except to make debugging nicer.
-;;; You could eliminate this by global replace of "defrewrite" --> "defmethod rewrite" and removing defn rewrite. 
+;;; You could eliminate this by global replace of "defrewrite" --> "defmethod rewrite" and removing defn rewrite.
 (defmacro defrewrite [tag [obj & keys-form] & body] 
   `(defmethod rewrite-meth ~tag [~'tag ~obj ~@(or keys-form '(& _))]
      (when @debugging? (cl-format *out* "~A==> ~A~%" (util/nspaces (count @tags)) ~tag))
      (swap! tags #(conj % ~tag))
      (swap! locals #(into [{}] %))
      (let [result# (try ~@body
-                        #_(catch Exception e# {:error (.getMessage e#) ; <================= POD TEMPORARY COMMENT
+                        (catch Exception e# {:error (.getMessage e#)
                                              :rewrite-error? true}))]
      (swap! tags #(-> % rest vec))
      (swap! locals #(-> % rest vec))
@@ -60,13 +65,13 @@
 
 (defmulti rewrite-meth #'rewrite-dispatch)
 
-(def mmp2bi-binops ; POD I'm lost! IF these are mmp, why is \+ '+ etc. 
+(def mmp2bi-binops ; These are straight binop translations. 
   {:<= '<=, \< '<, :not= 'not=, :subset 'bi/subset, :++-op 'bi/++, :mod 'bi/mod,
    :<--op 'bi/<-, \* '*, \> '>, :->-op 'bi/->, :>= '>=, :range-op 'bi/range,
    \- '-, :div 'bi/div, :or :or, :== '=, \/ '/, :intersect 'bi/intersect
    :<->-op 'bi/<->, :and :and, \= 'bi/assign, \+ '+, :superset 'bi/superset,  
-   :union 'bi/union, :symdiff 'bi/symdiff, :in 'bi/in, :diff 'bi/diff
-   \. 'bi/access \& 'bi/strcat :primary-fn 'bi/primary-fn :range 'range})
+   :union 'bi/union, :symdiff 'bi/symdiff, :in 'bi/in, :diff 'bi/diff,
+   \. 'bi/access, \& 'bi/strcat, :primary-fn 'bi/primary-fn, :range 'range})
 
 (def already-rewritten-ops (-> mmp2bi-binops vals set))
 
@@ -78,11 +83,11 @@
         (number? obj)               obj
         (symbol? obj)               obj
         (= :true obj)               true
-        (nil? obj)                  obj ; for optional things like (-> m :where rewrite)
-        (already-rewritten-ops obj) obj ; already rewritten (POD worth tracking down?)
-        (mmp2bi-binops obj)      (mmp2bi-binops obj)   ; Certain keywords are operators.
-        (mmp-constants obj)        obj                   ; Certain keywords are constants.
-        (seq? obj)                  obj ; already rewritten (POD worth tracking down?)
+        (nil? obj)                  obj              ; for optional things like (-> m :where rewrite)
+        (already-rewritten-ops obj) obj              ; already rewritten (POD worth tracking down?)
+        (mmp2bi-binops obj)      (mmp2bi-binops obj) ; Certain keywords corespond to operators.
+        (mmp-constants obj)        obj               ; Certain keywords are constants.
+        (seq? obj)                  obj              ; already rewritten (POD worth tracking down?)
         (= java.util.regex.Pattern (type obj)) obj
         :else
         (throw (ex-info (str "Don't know how to rewrite obj: " obj) {:obj obj}))))
@@ -93,7 +98,7 @@
      (let [~@(reduce (fn [res vdecl] (into res (rewrite vdecl))) [] (:bound-vars m))]
        ~(-> m :body rewrite))))
 
-;;; POD It would be nice to say *what symbol* is unresolved. In tracking this down, 
+;;; POD It would be nice to say *what symbol* is unresolved. In tracking this down,
 ;;; of course, I will have to watch for cycles.
 ;;; (user-eval '(+ x y))
 (defn user-eval
@@ -132,11 +137,19 @@
 
 (defrewrite :MmMapPair
   [m]
-  `(assoc ~(-> m :key keyword) ~(rewrite (:val m)))) ; POD maybe don't want keys to be keywords!
+  `(assoc ~(:key m) ~(rewrite (:val m)))) ; POD maybe don't want keys to be keywords!
+
+(defn bi-access-rewrite
+  "Walk the expression rewriting bi/access forms.
+   The second argument to a bi/access must be a map with :type :MmFieldAccess."
+  [arg]
+  (log/info "doing bi-access-rewrite (no-op) arg = " arg)
+  arg)
 
 (defrewrite :MmExp [m]
   (cond (not (:tail m)) (-> m :atom rewrite),
-        (= :MmExpBinopTail (-> m :tail :type)) (-> m reduce-bin-ops :bin-ops order-bin-ops),
+        (:primary? m)                          (-> m reduce-bin-ops :bin-ops order-bin-ops bi-access-rewrite), ; <========================================= This one can go away, I think.
+        (= :MmExpBinopTail (-> m :tail :type)) (-> m reduce-bin-ops :bin-ops order-bin-ops bi-access-rewrite),
         :else (throw (ex-info "Some other tail" {:tail (:tail m)}))))
 
 (defrewrite :MmExpBinopTail [m]
@@ -152,13 +165,12 @@
 (defrewrite :MmPrimaryFn [m]
   `(bi/primary-fn ~(-> m :exp rewrite)))
 
-;;; We don't distinguish idents from ata-vars earlier because they are both identifiers.
-;;; Now, however, we don't want the ata-vars to be keywordized. 
 (defrewrite :MmId [m]
-  (if (or (:bound? m)
-          (= \$ (get (:name m) 0)))
+  (if (or (:bound? m) (= \$ (get (:name m) 0))) ; POD drop the :bound? part???
     (-> m :name symbol)
-    (-> m :name keyword)))
+    (throw (ex-info "Expected an ID that started with a $." {:arg m}))))
+
+(defrewrite :MmFieldAccess [m] m)
 
 (defrewrite :MmFnCall [m]
   (let [fname (:fn-name m)
@@ -182,7 +194,6 @@
 
 ;;;============================== Precedence ordering ===================================================
 ;;;============================== form-bin-ops* = (-> reduce-bin-ops order-bin-ops) =====================
-
 ;;; A lower :val means tighter binding. For example 1+2*3 means 1+(2*3) because * (300) binds tighter than + (400).
 ;;; Precedence ordering is done *within* rewriting, thus it is done with mmp symbols, not the bi ones. 
 (def op-precedence-tbl ; lower :val means binds tighter. 
@@ -336,7 +347,9 @@
                       (range (count args))))))
 
 (defn order-bin-ops
-  "Process a :bin-ops vector into sexps conforming to precedence rules. Crazy!"
+  "Process a :bin-ops vector into sexps conforming to
+  (1) precedence rules (which are only a concern in languages that have C-language-like syntax).
+  (2) lisp-like operator before operand ordering (which is a concern for all)."
   [bvec]
   (let [bvec (mapv #(if (:bin-ops %) (-> % :bin-ops order-bin-ops) %) bvec) ; Recursively process primaries to args.
         info (bvec2info bvec)]
@@ -370,7 +383,7 @@
       (-> ?info :args first))))
 
 ;;; POD TODO: Remove excessive and, or, + 
-(defn form-bin-ops* 
+#_(defn form-bin-ops* 
   "Convenience function for testing reduce-bin-ops and order-bin-ops."
   [str & {:keys [reduce? file?] :as opts}]
   (let [all? (not (or (contains? opts :rewrite?)
