@@ -4,11 +4,9 @@
    [app.model.util :as util]
    [app.model.mmp  :as mmp]
    [app.model.builtins :as bi]
-   [app.model.schema-db :as db] ; POD Temporary
    [clojure.pprint :refer (cl-format)]
    [clojure.spec.alpha :as s]
-   [taoensso.timbre :as log]
-   [app.model.mm-user :as mmu]))
+   [taoensso.timbre :as log]))
 
 (def debugging? (atom false))
 (def diag (atom {}))
@@ -20,7 +18,7 @@
 ;;; ToDo:
 ;;;   - Investigate Small Clojure Interpreter.
 ;;;   - Look into why you can't do (defrewriter \. ...) That is, use something other than a keyword for the tag.
-
+;;;   - All this stuff belongs in a library!
 
 ;;; Similar to mmp/defparse except that it serves no role except to make debugging nicer.
 ;;; You could eliminate this by global replace of "defrewrite" --> "defmethod rewrite" and removing defn rewrite.
@@ -42,10 +40,10 @@
 
 (defn map-simplify
   "Recursively traverse the map structures changing records to maps, 
-   removing nil map values, and adding :type value named after the record."
+   removing nil map values, and adding :_type_ value named after the record."
   [m]
   (cond (record? m)
-        (-> {:type (-> m .getClass .getSimpleName keyword)} ; BTW, nothing from the parse has a :type. 
+        (-> {:_type_ (-> m .getClass .getSimpleName keyword)}
             (into (zipmap (keys m) (map map-simplify (vals m))))
             remove-nils),
         (coll? m) (mapv map-simplify m),
@@ -65,29 +63,60 @@
 
 (defmulti rewrite-meth #'rewrite-dispatch)
 
-(def mmp2bi-binops ; These are straight binop translations. 
-  {:<= '<=, \< '<, :not= 'not=, :subset 'bi/subset, :++-op 'bi/++, :mod 'bi/mod,
-   :<--op 'bi/<-, \* '*, \> '>, :->-op 'bi/->, :>= '>=, :range-op 'bi/range,
-   \- '-, :div 'bi/div, :or :or, :== '=, \/ '/, :intersect 'bi/intersect
-   :<->-op 'bi/<->, :and :and, \= 'bi/assign, \+ '+, :superset 'bi/superset,  
-   :union 'bi/union, :symdiff 'bi/symdiff, :in 'bi/in, :diff 'bi/diff,
-   \. 'bi/access, \& 'bi/strcat, :primary-fn 'bi/primary-fn, :range 'range})
+(defmethod rewrite-meth \. [& args]
+  (log/info "args= " args))
 
-(def already-rewritten-ops (-> mmp2bi-binops vals set))
+(defrewrite \. [m]
+  (log/info "This too: args= " m))
+  
 
 (def mmp-constants #{:int :float :string})
+
+(declare rewrite-bi-access)
+(def mmp2bi-binops ; These are straight binop translations (to builtin fns and macros).
+  {:<= '<=, \< '<, :not= 'not=, :subset 'bi/subset, :++-op 'bi/++, :mod 'bi/mod,
+   :<--op 'bi/<-, \* '*, \> '>, :->-op 'bi/->, :>= '>=, :range-op 'bi/range,
+   \- '-, :div 'bi/div, :or :or, :== '=, \/ '/, :intersect 'bi/intersect :union 'bi/union, 
+   :<->-op 'bi/<->, :and :and, \= 'bi/assign, \+ '+, :superset 'bi/superset,  
+   :symdiff 'bi/symdiff, :in 'bi/in, :diff 'bi/diff, :range 'range \& 'bi/strcat,
+   :primary-fn 'bi/primary-fn,
+   :true true
+   ;; These use macro-like
+   \. 'bi/access #_rewrite-bi-access})
+
+#_(defn macro-like
+  "Argument is a seq. Mostly we we just map rewrite it (op and operands),
+   but in a few cases we want to do macro-like things on the arguements."
+  [[f & args]]
+  (let [trans (mmp2bi-binops f)]
+    (if (fn? trans)
+      (apply trans args) ; THIS is macro-like.
+      `(~trans ~@(map rewrite args)))))
+
+#_(defn rewrite-bi-access
+  [[_ obj field-acc]]
+  (assert (= :MmFieldAccess (:type field-acc))) ; I don't think it can be an expression evaluating to a :MmFieldAccess 
+  (log/info "r-b-a" obj field-acc)
+  `(bi/access ~(rewrite obj) ~(:name field-acc)))
+
+(def already-rewritten-ops (-> mmp2bi-binops vals set))
+(defn huh? [obj]
+  (log/info "Already rewritten:" obj)
+  obj)
+
 (defn rewrite [obj & keys]
-  (cond (map? obj)                  (rewrite-meth (:type obj) obj keys)
+  (cond (map? obj)                  (rewrite-meth (:_type_ obj) obj keys)
         (vector? obj)               (mapv rewrite obj)
+        #_#_(seq? obj)                  (macro-like obj) ; NOPE This does 'macro-like' things. 
         (string? obj)               obj
         (number? obj)               obj
         (symbol? obj)               obj
-        (= :true obj)               true
+        ;(= :true obj)               true
         (nil? obj)                  obj              ; for optional things like (-> m :where rewrite)
-        (already-rewritten-ops obj) obj              ; already rewritten (POD worth tracking down?)
-        (mmp2bi-binops obj)      (mmp2bi-binops obj) ; Certain keywords corespond to operators.
+        (already-rewritten-ops obj) (huh? obj)              ; already rewritten (POD worth tracking down?)
+        (mmp2bi-binops obj)        (mmp2bi-binops obj) ; Certain keywords corespond to operators.
         (mmp-constants obj)        obj               ; Certain keywords are constants.
-        (seq? obj)                  obj              ; already rewritten (POD worth tracking down?)
+        #_#_(seq? obj)                  obj              ; already rewritten (POD worth tracking down?)
         (= java.util.regex.Pattern (type obj)) obj
         :else
         (throw (ex-info (str "Don't know how to rewrite obj: " obj) {:obj obj}))))
@@ -114,7 +143,7 @@
   (as-> m ?m
       (update-in ?m [:result :preamble :metadata-map] rewrite)
       (assoc  ?m :toplevel (make-map-fn ?m))
-      (dissoc ?m :max-calls :line :col :stack :tokens :local :tkn :call-count :bound-vars :result :type :body)
+      (dissoc ?m :max-calls :line :col :stack :tokens :local :tkn :call-count :bound-vars :result :_type_ :body)
       (assoc  ?m :map-fn (user-eval (:toplevel ?m)))))
 
 ;;; This puts metadata on the function form for use by $map, $filter, $reduce, etc.
@@ -128,7 +157,7 @@
 (defrewrite :MmVarDecl [m]
   (let [val (-> m :init-val rewrite)]
     (vector (-> m :var-id :name symbol)
-            (if (= :MmAtaFn (:type val)) (:form val) val))))
+            (if (= :MmAtaFn (:_type_ val)) (:form val) val))))
             
 (defrewrite :MmJsMap
   [m]
@@ -141,15 +170,23 @@
 
 (defn bi-access-rewrite
   "Walk the expression rewriting bi/access forms.
-   The second argument to a bi/access must be a map with :type :MmFieldAccess."
+   The second argument to a bi/access must be a map with :_type_ :MmFieldAccess."
   [arg]
-  (log/info "doing bi-access-rewrite (no-op) arg = " arg)
-  arg)
+  (letfn [(rewrite-bi [x]
+            (cond (seq? x) (map rewrite-bi x)
+                  (= (:_type_ x) :MmFieldAccess) (:name x)
+                  :else x))]
+    (rewrite-bi arg)))
 
+(defrewrite 'bi/access [m]
+  (log/info "bi/access"))
+
+(defrewrite :MmFieldAccess [m] (:name m))
+
+;;; POD bi-access-rewrite (rather than rewrite 2021-11-20). 
 (defrewrite :MmExp [m]
   (cond (not (:tail m)) (-> m :atom rewrite),
-        (:primary? m)                          (-> m reduce-bin-ops :bin-ops order-bin-ops bi-access-rewrite), ; <========================================= This one can go away, I think.
-        (= :MmExpBinopTail (-> m :tail :type)) (-> m reduce-bin-ops :bin-ops order-bin-ops bi-access-rewrite),
+        (= :MmExpBinopTail (-> m :tail :_type_)) (-> m reduce-bin-ops :bin-ops order-bin-ops bi-access-rewrite #_rewrite),
         :else (throw (ex-info "Some other tail" {:tail (:tail m)}))))
 
 (defrewrite :MmExpBinopTail [m]
@@ -170,7 +207,9 @@
     (-> m :name symbol)
     (throw (ex-info "Expected an ID that started with a $." {:arg m}))))
 
-(defrewrite :MmFieldAccess [m] m)
+#_(defrewrite :MmFieldAccess [m]
+  (log/info "NOT THIS!")
+  (:name m))
 
 (defrewrite :MmFnCall [m]
   (let [fname (:fn-name m)
@@ -249,13 +288,13 @@
             rewrite? (if (= tag :mmp/MapSpec) (:toplevel result) result)
             :else result))))
 
-;;; In the case of a + b   the Expr      has a :tail
-;;; In the case of a[i]    the Expr.atom has a :tail
-;;; In the case of A.(B*C) 
+;;; In the case of $a + $b   the Expr      has :tail {:_type_ :MmExpBinopTail, :bin-op \+,...
+;;; In the case of $a[i]     the Expr      has :tail {:_type_ :MmArrayAccess ...
+;;; In the case of $a.(b*c)  is a function call. No tail (except for the arg, of course).
 (defn reduce-bin-ops
   "Replace nested binary operations/operands with a flat vector (bvec) [operand, op, operand...] in :bin-ops"
   [exp]
-  (cond (and (= (:type exp) :MmExp) (:tail exp)) ; a + b
+  (cond (and (= (:_type_ exp) :MmExp) (:tail exp)) ; a + b
         (let [tail    (-> exp :tail :expr reduce-bin-ops :bin-ops)
               bin-ops (-> (or (:bin-ops exp) []) ; Reduce the head and op... 
                           (conj (-> exp :atom rewrite reduce-bin-ops)) 
@@ -265,7 +304,7 @@
             (assoc  ?e :bin-ops bin-ops)
             (dissoc ?e :atom) ; eliminate the parts reduced (atom and tail). 
             (dissoc ?e :tail))),
-        (= (:type exp) :MmExp) ; no tail (Array access and others). 
+        (= (:_type_ exp) :MmExp) ; no tail (Array access and others). 
         (-> exp
             (cond-> (not (:bin-ops exp)) (assoc :bin-ops []))
             (update :bin-ops #(conj % (-> exp :atom rewrite reduce-bin-ops)))

@@ -38,7 +38,7 @@
     (is (= '(+ 1 2)                                      (m2c/rewrite* :mmp/exp "1 + 2"  :rewrite? true)))
     (is (= '(clojure.core/range 1 (clojure.core/inc 5))  (m2c/rewrite* :mmp/exp "[1..5]" :rewrite? true)))
     (is (= '(bi/aref $A 1)                               (m2c/rewrite* :mmp/exp "$A[1]"  :rewrite? true)))
-    (is (= '(bi/$sum (bi/access "$BPCI" "cac_InvoiceLine"))
+    (is (= '(bi/$sum (bi/access $BPCI "cac_InvoiceLine"))
            (m2c/rewrite* :mmp/exp "$sum($BPCI.cac_InvoiceLine)" :rewrite? true))) ; But of course BPCI would be a global.
     (is (= '(bi/primary-fn (bi/access (bi/access (bi/access $ORDERS "Account") "Order") "Product") (* "Price" "Quantity"))
            (m2c/rewrite* :mmp/exp "$ORDERS.Account.Order.Product.(Price * Quantity)" :rewrite? true)))

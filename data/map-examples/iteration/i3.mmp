@@ -15,5 +15,5 @@
         "street"  : "903 Forest Road",
         "zipcode" : "10878"}];
 
-   $ADDRS.zipcode[$match(/^\d+$/)]
+  $ADDRS.zipcode[$match(/^\d+$/)]
 )
