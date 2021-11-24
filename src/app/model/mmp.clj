@@ -5,8 +5,7 @@
    [clojure.pprint :refer (cl-format)]
    [clojure.string :as str]
    [clojure.set    :as sets]
-   [clojure.spec.alpha :as s]
-   [taoensso.timbre :as log]))
+   [clojure.spec.alpha :as s]))
 
 ;;; The 'defparse' parsing functions pass around complete state. 
 ;;; The 'parse state' (AKA pstate) is a map with keys:
@@ -20,6 +19,8 @@
 ;;;              It is a vector (stack) of maps. On entry, defparse pushes a new empty map on it; 
 ;;;              on exit, it pops it. Macros store and recall push onto the top map of the stack.
 ;;;              For example use, see :mmp/MapSpec and parse-list-terminated.
+
+;;; $id in the grammar is an identifier that starts with a '$'. For example, $sum, or $my-var.
 
 ;;; ToDo:
 ;;;   1) All MmId are MmVar (or something like that). 
@@ -64,7 +65,7 @@
 
 (defrecord MmOp [name])
 (defrecord MmId [name bound?])
-(defrecord MmFieldAccess [name])
+(defrecord MmField [name])
 (defrecord MmAtaVar [name])
 (defrecord MmEOLcomment [text])
 
@@ -158,10 +159,10 @@
            (or
             (and (mm-builtin-fns word) {:ws ws :raw word :tkn word})
             (and (mm-keywords word) {:ws ws :raw word :tkn (keyword word)})
-            (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)]      ; identifers, two types.
+            (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)] ; two types of 'identiers': fields, $ids
               (if (str/starts-with? id "$")
                 {:ws ws :raw id :tkn (->MmId id nil)}
-                {:ws ws :raw id :tkn (->MmFieldAccess id)}))))
+                {:ws ws :raw id :tkn (->MmField id)}))))
          (throw (ex-info "Char starts no known token: " {:raw c :line line})))))
 
 (defn tokenize
@@ -447,8 +448,8 @@
 
 (defparse-auto :mmp/builtin-fn mm-builtin-fns)
 
-(defn mm-id?      [x] (instance? MmId x))
-(defn mm-field-access? [x] (instance? MmFieldAccess x))
+(defn id?    [x] (instance? MmId x))
+(defn field? [x] (instance? MmField x))
 
 ;;;======================================================================================
 ;;;=============================== Message Mapper Grammar ===============================
@@ -462,7 +463,7 @@
       (if (= :transform (:tkn ?ps))
         (as-> ?ps ?ps1
           (eat-token ?ps1 :transform)
-          (parse :mmp/ident ?ps1)
+          (parse :mmp/$id ?ps1)
           (store ?ps1 :trans-name)
           (eat-token ?ps1 \{)
           (parse :mmp/preamble ?ps1)
@@ -496,15 +497,15 @@
                                       (recall ?ps :bound-vars)
                                       (recall ?ps :body))))))
 
-;;; id-type-pair ::= <ident> ':=' <exp> ';'
+;;; id-type-pair ::= <$id> ':=' <exp> ';'
 (defrecord MmVarDecl [var-id init-val])
 (defparse :mmp/var-decl
   [pstate]
   (as-> pstate ?ps
-    (parse :mmp/ident ?ps)
+    (parse :mmp/$id ?ps)
     (store ?ps :param-id)
     (if (mm-builtin-fns (recall ?ps :param-id))
-      ;; POD Needs work. This won't be seen currently. Instead get an error "expecting an identifer"
+      ;; POD Needs work. This won't be seen currently. Instead get an error "expecting an $id"
       (throw (ex-info (str "Attempting to rebind the built-in fn " (recall ?ps :param-id)) {}))
       ?ps)
     (eat-token ?ps :binding)
@@ -513,7 +514,6 @@
     (eat-token ?ps \;)
     (assoc ?ps :result (->MmVarDecl (recall ?ps :param-id)
                                     (recall ?ps :init-val)))))
-
 
 (def preamble-key? #{:source :target :library :metadata})
 (defparse :mmp/preamble
@@ -544,7 +544,7 @@
     (store ?ps :uri :tkn)
     (eat-token ?ps string?)
     (eat-token ?ps \:)
-    (parse :mmp/ident ?ps)
+    (parse :mmp/$id ?ps)
     (eat-token ?ps \;)
     (assoc ?ps :result (->MmSource (recall ?ps :uri) (:result ?ps)))))
 
@@ -556,7 +556,7 @@
     (store ?ps :uri :tkn)
     (eat-token ?ps string?)
     (eat-token ?ps \:)
-    (parse :mmp/ident ?ps)
+    (parse :mmp/$id ?ps)
     (eat-token ?ps \;)
     (assoc ?ps :result (->MmTarget (recall ?ps :uri) (:result ?ps)))))
 
@@ -568,7 +568,7 @@
     (store ?ps :uri :tkn)
     (eat-token ?ps string?)
     (eat-token ?ps \:)
-    (parse :mmp/ident ?ps)
+    (parse :mmp/$id ?ps)
     (eat-token ?ps \;)
     (assoc ?ps :result (->MmLibrary (recall ?ps :uri) (:result ?ps)))))
 
@@ -585,7 +585,7 @@
   [pstate]
   (as-> pstate ?ps
       (assoc ?ps :result (->MmVarType (:tkn ?ps)))
-      (eat-token ?ps #(or (mm-builtin-type %) (mm-id? %)))))
+      (eat-token ?ps #(or (mm-builtin-type %) (id? %)))))
 
 ;;; This should return a <call-exp> at the end of path.
 (defparse :mmp/map-call
@@ -597,80 +597,67 @@
   (parse :mmp/list-comprehension pstate))
       
 ;;;--------------------- exp ----------------------------------------------------------
-(defn literal? [tkn]
+(defn atomic-literal? [tkn]
   (or (string? tkn)
       (number? tkn)
       (#{:true :false} tkn)
       (= java.util.regex.Pattern (type tkn))))
 
-(defrecord MmExp [atom tail])
+(defrecord MmExp [head tail])
 (defrecord MmExpUnOp [uni-op atom])
 
-(defrecord MmExpAtom [head tail])
-;;; <exp> ::= <expr-atom> <expr-binop-tail>
+;;; The challenge here is to disallow product.$ident. I think once you get on a path, you have to continue it with fields only.
+;;; An expression that starts with an field applies to the context variable.
+
+;;; <exp>          ::= <builtin-un-on> <exp> | <delimited-exp>  | <if-exp> | <fn-call> | <literal> | <binary-exp> | <path-exp>
+;;; <path-exp>     ::= <field> ('.' <path-continue>)? | <$id> ('.' <path-continue>)?
+;;; <binary-exp>   ::= <field> <binary-op> <exp> | <ident> <binary-op> <exp>
+;;; <path-continue ::= <$id> ('.' <path-continue>)? | <$id> '[' <predicate> ']'
+;;; <predicate>    ::= <exp>
+;;; <literal>      ::= <atomic-literal> | <js-map>
 (defparse :mmp/exp
   [ps]
-  (as-> ps ?ps
-    (parse :mmp/exp-atom ?ps)
-    (store ?ps :atom)
-    (if (builtin-bin-op (:tkn ?ps))
-      (as-> ?ps ?ps1
-        (parse :mmp/exp-binop-tail ?ps1)
-        (store ?ps1 :tail))
-      (assoc-in ?ps [:local 0 :tail] nil))
-    (assoc ?ps :result (->MmExp (recall ?ps :atom) (recall ?ps :tail)))))
-
-;;; Example: BPCI.cac_InvoiceLine.(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))
-#_(defparse :mmp/primary-fn
-  [ps]
-  (-> MmPrimaryFn (parse :mmp/exp ps)))
-
-;;; <expr-atom> ::= <expr-atom-head> <expr-atom-tail> <annotations>
-(defparse :mmp/exp-atom
-  [pstate]
-  (as-> pstate ?ps
-    (parse :mmp/exp-atom-head ?ps)
-    (store ?ps :head)
-    (parse :mmp/exp-atom-tail ?ps)
-    (store ?ps :tail)
-    (assoc ?ps :result (->MmExpAtom
-                        (recall ?ps :head)
-                        (recall ?ps :tail))))) 
-
-;;; exp-atom-head ::= <js-map> | (<builtin-un-on> <exp>) | '[' <exp> ']' | <range-exp> | <if-exp> | <fn-call>
-(defparse :mmp/exp-atom-head
-  [ps]
   (let [tkn (:tkn ps)
-        tvec (token-vec ps)
-        close-list-pos (when (= (first tvec) \[) (find-balanced-pos tvec \]))
-        range-pos      (when close-list-pos
-                         (find-token tvec :range :stop-pos close-list-pos))
         tkn2 (look ps 1)]
-    (cond (builtin-un-op tkn)                            ; <builtin-un-op> <exp>
+    (cond (builtin-un-op tkn)                                       ; <builtin-un-op> <exp>
           (as-> ps ?ps
             (eat-token ?ps)
             (parse :mmp/exp ?ps)
-            (assoc ?ps :result (->MmExpUnOp tkn (:result ?ps)))),
-          (= \( tkn)                                   ; ( <exp> )
+            (assoc ?ps :result (->MmExpUnOp tkn (:result ?ps)))),   
+          (#{\( \[} tkn) (parse :mmp/delimited-exp ps),             ; <delimited-exp>
+          (= tkn :function) (parse :mmp/ata-fn ps),
+          (= tkn :if) (parse :mmp/if-exp ps),                       ; <if-exp>
+          (and (or (mm-builtin-fns tkn) (id? tkn)) (= \( tkn2))     ; <fn-call>
+          (parse :mmp/fn-call ps)
+          (or (atomic-literal? tkn) (= \{ tkn)) (parse :mmp/literal ps)    ; <literal>
+          (or (id? tkn) (field? tkn)) (parse :mmp/path-exp ps)      ; <path-exp>
+          :else
+          (throw (ex-info "expected an unary-op, (, 'if', fn-call, literal, $id, or path element"
+                          {:got tkn :pstate ps})))))
+
+;;; <path-exp> ::= <field> ('.' <path-continue>)? | <$id> ('.' <path-continue>)?
+(defparse :mmp/exp
+  [ps]
+  (let [tkn (:tkn ps)
+        tkn2 (look ps 1)]
+
+
+(defparse :mmp/primary-or-range
+  [ps]
+  (let [tkn (:tkn ps)
+        tvec (token-vec ps)
+        close-pos (when (= (first tvec) \[) (find-balanced-pos tvec \]))
+        range-pos      (when close-pos (find-token tvec :range :stop-pos close-pos))]
+    (cond (= \( tkn)                                   ; ( <exp> )
           (as-> ps ?ps
             (eat-token ?ps)
             (parse :mmp/exp ?ps)
             (eat-token ?ps \))
             (assoc-in ?ps [:result :primary?] true))
-          (= tkn :function) (parse :mmp/ata-fn ps),
-          (= tkn :if) (parse :mmp/if-exp ps),                       ; <if-exp>
-          (= tkn \{)  (parse :mmp/js-map ps),                       ; <js-map>
-          (and (= tkn \[)  close-list-pos range-pos (< range-pos close-list-pos))
-          (parse :mmp/range-exp ps),                                ; <range-exp>
-          (= tkn \[)  (parse :mmp/list ps)
-          (and (or (mm-builtin-fns tkn) (mm-id? tkn)) (= \( tkn2)) ; <fn-call>
-          (parse :mmp/fn-call ps) 
-          (mm-id? tkn)   (parse :mmp/ident ps),
-          (mm-field-access? tkn) (parse :mmp/field-access ps),
-          (literal? tkn) (parse :mmp/literal ps), 
-          :else
-          (throw (ex-info "expected an expression, unary-op, ident, field accces, [, (, or literal" 
-                           {:got tkn :pstate ps})))))
+          (and (= tkn \[)  close-pos range-pos (< range-pos close-pos))
+          (parse :mmp/range-exp ps),                   ; <range-exp>
+          (= tkn \[)  (parse :mmp/list ps))))
+
 
 (defrecord MmArrayAccess [exprs])
 ;;;  <expr-atom-tail> ::= ε | <array-access-tail> <expr-atom-tail>
@@ -746,33 +733,13 @@
   (some #(= (:name tkn) %)
         (->> ps :bound-vars (map #(-> % :var-id :name)))))
 
-(defn ata-var?
-  [tkn]
-  (and (mm-id? tkn)
-       (= \$ (get (:name tkn) 0))))
-
-;;; POD I'm not sure I need both ident and ata-var! (I have also field access.)
-(defparse :mmp/ident
+(defparse :mmp/$id
   [pstate]
   (let [glob? (is-bound? pstate (:tkn pstate))
         tkn (if glob? (assoc (:tkn pstate) :bound? true) (:tkn pstate))]
-    (if (mm-id? tkn)
+    (if (id? tkn)
       (-> pstate (assoc :result tkn) eat-token)
-      (throw (ex-info "expected an identifier" {:got tkn :pstate pstate})))))
-
-(defparse :mmp/field-access
-  [pstate]
-  (let [tkn (:tkn pstate)]
-  (if (mm-field-access? tkn)
-    (-> pstate (assoc :result tkn) eat-token)
-    (throw (ex-info "expected an identifier" {:got tkn :pstate pstate})))))
-
-(defparse :mmp/ata-var
-  [ps]
-  (if (ata-var? (:tkn ps))
-    (parse :mmp/ident ps)
-    (throw (ex-info "expected JSONata variable (thing starting with $)"
-                    {:got (:tkn ps) :pstate ps}))))
+      (throw (ex-info "expected an $id" {:got tkn :pstate pstate})))))
 
 ;;; The JSONata range expression is a bit weird; it is not a binary op but a construct with [ and ]. 
 ;;; <range-exp> ::= '[' <exp> '..' <exp> ']'
@@ -800,12 +767,15 @@
       (-> pstate (assoc :result tkn) eat-token)
       (throw (ex-info "expected a string literal" {:got tkn :pstate pstate})))))
 
+;;; literal ::= string | number | 'true' | 'false' | regex | <js-map>
 (defparse :mmp/literal
   [pstate]
   (let [tkn (:tkn pstate)]
-    (if (literal? tkn)
-      (-> pstate (assoc :result tkn) eat-token)
-      (throw (ex-info "expected a literal" {:got tkn :pstate pstate})))))
+    (cond (atomic-literal? tkn)
+          (-> pstate (assoc :result tkn) eat-token)
+          (= tkn \})  (parse :mmp/js-map)
+          :else (throw (ex-info "expected a literal string, number, 'true', 'false' regex or js-map"
+                                {:got tkn :pstate pstate})))))
 
 (defrecord MmElseIf [cond then])
 (defrecord MmIfExp [condition then elseif else])
@@ -839,14 +809,14 @@
                                   (:result ?ps)))
     (eat-token ?ps :endif)))
 
-;;; fn-call ::=  <ident> '(' [<exp> ','...]* ')'
+;;; fn-call ::=  <$id> '(' [<exp> ','...]* ')'
 (defrecord MmFnCall [fn-name args])
 (defparse :mmp/fn-call
   [ps]
   (as-> ps ?ps
     (if (mm-builtin-fns (:tkn ?ps))
       (-> ?ps (store :fn-name :tkn) eat-token)
-      (-> (parse :mmp/ident ?ps) (store :fn-name)))
+      (-> (parse :mmp/$id ?ps) (store :fn-name)))
     (eat-token ?ps \()
     (parse-list-terminated ?ps :term-fn #(= % \)) :sep-fn #(= % \,))
     (store ?ps :args)
@@ -861,7 +831,7 @@
   (as-> ps ?ps
     (eat-token ?ps :function)
     (eat-token ?ps \()
-    (parse-list-terminated ?ps :term-fn #{\)} :sep-fn #{\,} :parse-tag :mmp/ata-var)
+    (parse-list-terminated ?ps :term-fn #{\)} :sep-fn #{\,} :parse-tag :mmp/field)
     (store ?ps :vars)
     (eat-token ?ps \))
     (eat-token ?ps \{)

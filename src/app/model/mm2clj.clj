@@ -3,6 +3,7 @@
   (:require
    [app.model.util :as util]
    [app.model.mmp  :as mmp]
+   [app.model.old  :as old]
    [app.model.builtins :as bi]
    [clojure.pprint :refer (cl-format)]
    [clojure.spec.alpha :as s]
@@ -269,7 +270,7 @@
 (defn rewrite*
   "mzn/parse-string, simplify, and rewrite, but with controls for partial evaluation, debugging etc.
    With no keys it does all steps without debug output."
-  [tag str & {:keys [simplify? rewrite? execute? file? debug? debug-parse?] :as opts}]
+  [tag str & {:keys [simplify? rewrite? execute? file? debug? debug-parse? old?] :as opts}]
   (let [all? (not (or (contains? opts :simplify?)
                       (contains? opts :rewrite?)
                       (contains? opts :none?)))
@@ -277,7 +278,9 @@
         db?           @debugging?]
     (reset! mmp/debugging? debug-parse?)
     (reset!      debugging? debug?)
-    (let [result (-> (mmp/parse-string tag (if file? (slurp str) str))
+    (let [result (-> (if old?
+                       (old/parse-string tag (if file? (slurp str) str))
+                       (mmp/parse-string tag (if file? (slurp str) str)))
                      :result
                      (cond->
                          (or all? rewrite? simplify?) map-simplify

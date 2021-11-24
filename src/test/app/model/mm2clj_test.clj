@@ -2,8 +2,17 @@
   "Test the rewrite of parse trees. m2c/rewrite* is a toplevel function"
   (:require
    [app.model.mm2clj   :as m2c]
-   [app.model.mmp      :as mmp]
+   [app.model.mm-user]
    [clojure.test       :refer  [deftest is testing]]))
+
+;;; (app.model.mm2clj-test/for-testing-in-mmp)
+(defn for-testing-in-mmp
+  "Convenience for REPL-based exploration while in app.model.mmp"
+  []
+  (binding [*ns* (find-ns 'app.model.mmp)]
+    (alias 'bi  'app.model.builtins)
+    (alias 'old 'app.model.old)
+    (alias 'm2c 'app.model.mm2clj)))
 
 (deftest whole-spec-no-error
   (testing "Whole file translation"
