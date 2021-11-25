@@ -215,7 +215,7 @@
 (defrewrite :MmFnCall [m]
   (let [fname (:fn-name m)
         args (rewrite (:args m))]
-    (if (mmp/mm-builtin-fns fname)
+    (if (mmp/builtin-fns fname)
       `(~(symbol "bi" fname) ~@args)
       `(~(symbol fname) ~@args))))
 

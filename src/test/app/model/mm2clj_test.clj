@@ -101,4 +101,19 @@
            (m2c/rewrite* :mmp/MapSpec "data/map-examples/iteration/i6.mmp" :file? true :execute? true)))))
 
 
-   
+;;; Here is one I don't like: If only one Price meets this qualification, it returns it as a value, not a vector of one element.
+;;; More generally, see http://docs.jsonata.org/processing. 
+;;; Account.Order.Product.Price[$ > 100]
+
+;;; Here are some simple ones :execute? = true:
+;;; ($ = {"a" : 2, "b" : 3}; a*b)
+;;; ($ = {"a": {"b": 2}, "c" : {"d" : 3}}; a.b*c.d)
+
+
+;;; Here are some for :simplify? = true:
+;;; a.b.c
+;;; a.(b * c)
+;;; a + b*c 
+
+;;; Here are some for :rewrite? = true
+;;; a.b.c + d.e.f

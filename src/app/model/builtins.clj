@@ -4,6 +4,7 @@
    Others (such as bi/access and bi/strcat) implement other parts of the expression language
    but are not available directly to the user except through the operators (e.g. the dot, and &
    respectively for navigation to a property and concatenation."
+  (:refer-clojure :exclude [+ - * /])
   (:require
    [app.model.util               :as util]
    [clojure.string               :as str]
@@ -12,8 +13,8 @@
 
 ;;; POD ToDo: Replace the body of the higher level functions with a macro. (Maybe?)
 
-(def $ "This is the JSONata context varaiable." (atom nil))
-(def diag (atom nil))
+(def $ "This is the JSONata context variable." (atom nil))
+(def $$ "This is the JSONata root variable." (atom nil))
 
 ;;; POD No provisions for parameter destructuring. Okay?
 ;;; POD This jumps through some hoops to avoid ns-qualified params. Is there another way?
@@ -23,7 +24,7 @@
      (1) the ordinary one, that has the usual arguments for the built-in, and,
      (2) a function where the missing argument will be assumed to be the context variable, $.
    The parameter ending in a \\_ is the one elided in (2). (There must be such a parameter.)
-   Additionally, reset the context value to the value returned by the function."
+   Additionally, reset the context variable to the value returned by the function."
   [fn-name doc-string [& params] & body]
   (let [param-map (zipmap params (map #(symbol nil (name %)) params))
         abbrv-params (vec (remove #(str/ends-with? (str %) "_") (vals param-map)))
@@ -39,6 +40,11 @@
        ([~@(vals param-map)] (reset! $ ~@(rewrite body)))))))
 
 ;;;========================= JSONata built-ins  =========================================
+(defn* + "plus"   [x_ y] (clojure.core/+ x_ y))
+(defn* - "minus"  [x_ y] (clojure.core/- x_ y))
+(defn* * "times"  [x_ y] (clojure.core/* x_ y))
+(defn* / "divide" [x_ y] (double (clojure.core// x_ y)))
+
 (defn* $number
   " * Numbers are unchanged
     * Strings that contain a sequence of characters that represent a legal JSON number are converted to that number

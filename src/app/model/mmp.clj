@@ -5,7 +5,8 @@
    [clojure.pprint :refer (cl-format)]
    [clojure.string :as str]
    [clojure.set    :as sets]
-   [clojure.spec.alpha :as s]))
+   [clojure.spec.alpha :as s]
+   [taoensso.timbre :as log]))
 
 ;;; The 'defparse' parsing functions pass around complete state. 
 ;;; The 'parse state' (AKA pstate) is a map with keys:
@@ -23,6 +24,7 @@
 ;;; $id in the grammar is an identifier that starts with a '$'. For example, $sum, or $my-var.
 
 ;;; ToDo:
+;;;   0) Need bi/*, bi/+ etc. with 1 and 2 args. 
 ;;;   1) All MmId are MmVar (or something like that). 
 ;;;   2) Simplify MmId. We don't care about bound? ??? Or is there useful checking to be done there?
 
@@ -32,35 +34,42 @@
 
 ;;; ============ Tokenizer ===============================================================
 ;;; POD All this lexer stuff could be integrated with the :builtin stuff of the parser!
-(def mm-keywords-basic
+(def keywords-basic
   #{"alias" "and" "else" "elseif" "endif" "false" "for" "function" "if" "in" "int" "library" "list" "metadata"
     "of" "or" "return" "source" "string" "target" "then" "transform" "true" "where"})
 
 ;;; http://docs.jsonata.org/string-functions
-(def mm-string-fns   #{"$string" "$length" "$substring" "$substringBefore" "$substringAfter" "$uppercase"
+(def string-fns   #{"$string" "$length" "$substring" "$substringBefore" "$substringAfter" "$uppercase"
                        "$lowercase" "$trim" "$pad" "$contains" "$split" "$join" "$match" "$replace"
                        "$eval" "$base64encode" "$base64decode" "$encodeUrlComponent" "$encodeUrl" "$decodeUrlComponent"
                        "$decodeUrl"})
-(def mm-numeric-fns  #{"$number" "$abs" "$floor" "$ceil" "$round" "$power" "$sqrt" "$random" "$formatNumber"
+(def numeric-fns  #{"$number" "$abs" "$floor" "$ceil" "$round" "$power" "$sqrt" "$random" "$formatNumber"
                        "$formatBase" "$formatInteger" "$parseInteger"})
-(def mm-agg-fns      #{"$sum" "$max" "$min" "$average"})
-(def mm-boolean-fns  #{"$boolean" "$not" "$exists"})
-(def mm-array-fns    #{"$count" "$append" "$sort" "$reverse" "$shuffle" "$distinct" "$zip"})
-(def mm-object-fns   #{"$keys" "$lookup" "$spread" "$merge" "$sift" "$each" "$error" "$assert" "$type"})
-(def mm-datetime-fns #{"$now" "$millis" "$fromMillis" "$toMillis"})
-(def mm-higher-fns   #{"$map" "$filter" "$single" "$reduce" "$sift"})
-(def mm-extended-fns #{"$readFile" "$readSpreadsheet"})
+(def agg-fns      #{"$sum" "$max" "$min" "$average"})
+(def boolean-fns  #{"$boolean" "$not" "$exists"})
+(def array-fns    #{"$count" "$append" "$sort" "$reverse" "$shuffle" "$distinct" "$zip"})
+(def object-fns   #{"$keys" "$lookup" "$spread" "$merge" "$sift" "$each" "$error" "$assert" "$type"})
+(def datetime-fns #{"$now" "$millis" "$fromMillis" "$toMillis"})
+(def higher-fns   #{"$map" "$filter" "$single" "$reduce" "$sift"})
+(def extended-fns #{"$readFile" "$readSpreadsheet"})
 
-(def mm-builtin-fns (sets/union mm-numeric-fns mm-agg-fns mm-boolean-fns mm-array-fns mm-string-fns
-                                mm-object-fns mm-datetime-fns mm-higher-fns mm-extended-fns))
-(def mm-keywords (sets/union mm-keywords-basic mm-builtin-fns))
+(def builtin-fns (sets/union numeric-fns agg-fns boolean-fns array-fns string-fns
+                                object-fns datetime-fns higher-fns extended-fns))
+(def keywords (sets/union keywords-basic builtin-fns))
 
-(def mm-builtin-type #{:int :string})
+(def builtin-type #{:int :string})
 
-(def ^:private mm-syntactic ; chars that are valid tokens in themselves. 
+(def numeric-operators #{\+, \-, \*, \/, \%,  :range})
+(def comparison-operators #{\=, \<, \>, :!=, :>= :<= "in"})
+(def boolean-operators #{"and" "or"})
+(def string-operators #{\&})
+(def binary-operator? (sets/union numeric-operators comparison-operators boolean-operators string-operators))
+;;; POD see also http://docs.jsonata.org/other-operators; I'm not doing everything yet, just the binary ones.
+
+(def ^:private syntactic ; chars that are valid tokens in themselves. 
   #{\[, \], \(, \), \{, \}, \=, \,, \., \:, \;, \*, \+, \/, \-, \<, \>, \%, \&, \\})
 
-(def ^:private mm-long-syntactic ; chars that COULD start a multi-character syntactic elements. 
+(def ^:private long-syntactic ; chars that COULD start a multi-character syntactic elements. 
   #{\<, \>, \=, \., \:, \/}) ; Don't put eol-comment (//) here. \/ is for regex vs divide.
 
 (defrecord MmOp [name])
@@ -127,8 +136,8 @@
       (let [c (get s n)]
         (cond
           (= len n) nil
-          (mm-long-syntactic c) n ; POD swapped with mm-syntactic
-          (mm-syntactic c) n
+          (long-syntactic c) n ; POD swapped with syntactic
+          (syntactic c) n
           (#{\space \tab \newline} c) n
           :else (recur (inc n)))))))
 
@@ -148,8 +157,8 @@
     (or  (and (empty? s) {:ws ws :raw "" :tkn :eof})                    ; EOF
          (when-let [[_ cm] (re-matches #"(?s)(\/\/[^\n]*).*" s)]        ; EOL comment
            {:ws ws :raw cm :tkn (->MmEOLcomment cm)})
-         (and (mm-long-syntactic c) (read-long-syntactic s ws tkns))    ; /regex-pattern/ ++, <=, == etc. 
-         (and (mm-syntactic c) {:ws ws :raw (str c) :tkn c})            ; literal syntactic char.
+         (and (long-syntactic c) (read-long-syntactic s ws tkns))    ; /regex-pattern/ ++, <=, == etc. 
+         (and (syntactic c) {:ws ws :raw (str c) :tkn c})            ; literal syntactic char.
          (when-let [[_ num] (re-matches #"(?s)(\d+(\.\d+(e[+-]?\d+)?)?).*" s)]
            {:ws ws :raw num :tkn (read-string num)}),                   ; number
          (when-let [[_ st] (re-matches #"(?s)(\"[^\"]*\").*" s)]        ; string literal
@@ -157,8 +166,8 @@
          (let [pos (position-break s)
                word (subs s 0 (or pos (count s)))]
            (or
-            (and (mm-builtin-fns word) {:ws ws :raw word :tkn word})
-            (and (mm-keywords word) {:ws ws :raw word :tkn (keyword word)})
+            (and (builtin-fns word) {:ws ws :raw word :tkn word})
+            (and (keywords word) {:ws ws :raw word :tkn (keyword word)})
             (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)] ; two types of 'identiers': fields, $ids
               (if (str/starts-with? id "$")
                 {:ws ws :raw id :tkn (->MmId id nil)}
@@ -336,7 +345,7 @@
   ([tag str]
    (let [pstate (->> str tokenize make-pstate (parse tag))]
      (if (not= (:tkn pstate) :eof)
-       (do (when @debugging? (cl-format *out* "~2%*** Tokens remain:~%"))
+       (do (when @debugging? (cl-format *out* "~2%*** Tokens remain. pstate=~A ~%" pstate))
            pstate)
        pstate))))
 
@@ -446,10 +455,11 @@
               builtin-un-op))
 (defparse-auto :mmp/builtin-op builtin-op)
 
-(defparse-auto :mmp/builtin-fn mm-builtin-fns)
+(defparse-auto :mmp/builtin-fn builtin-fns)
 
 (defn id?    [x] (instance? MmId x))
 (defn field? [x] (instance? MmField x))
+(defn ident? [x] (or (id? x) (field? x))) ; POD useful?
 
 ;;;======================================================================================
 ;;;=============================== Message Mapper Grammar ===============================
@@ -504,7 +514,7 @@
   (as-> pstate ?ps
     (parse :mmp/$id ?ps)
     (store ?ps :param-id)
-    (if (mm-builtin-fns (recall ?ps :param-id))
+    (if (builtin-fns (recall ?ps :param-id))
       ;; POD Needs work. This won't be seen currently. Instead get an error "expecting an $id"
       (throw (ex-info (str "Attempting to rebind the built-in fn " (recall ?ps :param-id)) {}))
       ?ps)
@@ -585,7 +595,7 @@
   [pstate]
   (as-> pstate ?ps
       (assoc ?ps :result (->MmVarType (:tkn ?ps)))
-      (eat-token ?ps #(or (mm-builtin-type %) (id? %)))))
+      (eat-token ?ps #(or (builtin-type %) (id? %)))))
 
 ;;; This should return a <call-exp> at the end of path.
 (defparse :mmp/map-call
@@ -597,50 +607,124 @@
   (parse :mmp/list-comprehension pstate))
       
 ;;;--------------------- exp ----------------------------------------------------------
-(defn atomic-literal? [tkn]
+(defn literal? [tkn]
   (or (string? tkn)
       (number? tkn)
       (#{:true :false} tkn)
       (= java.util.regex.Pattern (type tkn))))
 
-(defrecord MmExp [head tail])
-(defrecord MmExpUnOp [uni-op atom])
+(defrecord MmExpUnOp [uni-op exp])
 
-;;; The challenge here is to disallow product.$ident. I think once you get on a path, you have to continue it with fields only.
+;;; One challenge here is to disallow product.$ident. I think once you get on a path, you have to continue it with fields only,
+;;; though it can be terminated with mapping over the context variable using <delimited exp>
 ;;; An expression that starts with an field applies to the context variable.
 
-;;; <exp>          ::= <builtin-un-on> <exp> | <delimited-exp>  | <if-exp> | <fn-call> | <literal> | <binary-exp> | <path-exp>
-;;; <path-exp>     ::= <field> ('.' <path-continue>)? | <$id> ('.' <path-continue>)?
-;;; <binary-exp>   ::= <field> <binary-op> <exp> | <ident> <binary-op> <exp>
-;;; <path-continue ::= <$id> ('.' <path-continue>)? | <$id> '[' <predicate> ']'
-;;; <predicate>    ::= <exp>
-;;; <literal>      ::= <atomic-literal> | <js-map>
+;;; <exp>           ::= <builtin-un-op> <exp> | <delimited-exp>  | <binary-exp> | <if-exp> | <fn-call> | <path-exp> | <js-map> | <literal>
+;;; <path-exp>      ::= <field> ('.' <path-continue>)? | <$id> '.' <path-continue>
+;;; <path-continue> ::= <field> ('.' <path-continue>)? | <field> '[' <predicate> ']' | <delimited-exp>
+;;; <binary-exp>    ::= <continuable-exp> <binary-op> <exp> 
+;;; <predicate>     ::= <exp>
+;;; <literal>       ::= <atomic-literal> | <js-map>
 (defparse :mmp/exp
   [ps]
   (let [tkn (:tkn ps)
         tkn2 (look ps 1)]
-    (cond (builtin-un-op tkn)                                       ; <builtin-un-op> <exp>
+    (cond (builtin-un-op tkn)                                           ; <builtin-un-op> <exp>
           (as-> ps ?ps
             (eat-token ?ps)
             (parse :mmp/exp ?ps)
-            (assoc ?ps :result (->MmExpUnOp tkn (:result ?ps)))),   
-          (#{\( \[} tkn) (parse :mmp/delimited-exp ps),             ; <delimited-exp>
+            (assoc ?ps :result (->MmExpUnOp tkn (:result ?ps)))),
+          (#{\( \[} tkn) (parse :mmp/delimited-exp ps),                 ; <delimited-exp>
           (= tkn :function) (parse :mmp/ata-fn ps),
-          (= tkn :if) (parse :mmp/if-exp ps),                       ; <if-exp>
-          (and (or (mm-builtin-fns tkn) (id? tkn)) (= \( tkn2))     ; <fn-call>
+          (= tkn :if) (parse :mmp/if-exp ps),                           ; <if-exp>
+          (and (or (builtin-fns tkn) (id? tkn)) (= \( tkn2))            ; <fn-call>
           (parse :mmp/fn-call ps)
-          (or (atomic-literal? tkn) (= \{ tkn)) (parse :mmp/literal ps)    ; <literal>
-          (or (id? tkn) (field? tkn)) (parse :mmp/path-exp ps)      ; <path-exp>
+          (or (literal? tkn) (= \{ tkn)) (parse :mmp/literal ps)        ; <literal>
+          (or (id? tkn) (field? tkn)) (parse :mmp/path-exp ps)          ; <path-exp>
           :else
           (throw (ex-info "expected an unary-op, (, 'if', fn-call, literal, $id, or path element"
                           {:got tkn :pstate ps})))))
 
+;;; POD Maybe rewrite MmPathExp (which needs to be extended anyway!) to use this.
+;;; Funny that I never thought of doing this before! Perhaps some advantages of immutability eluded me!
+;;; I think that using this generally is a matter of enforcing operator precedence a.b.c + d.e.f
+(defn continuable?
+  "Return one of #{:literal, :field, :$id, :fn-call :if-exp} if the front of the token stack is 
+   something that could be continued as a binary expression, followed by a binary operator."
+  [ps]
+  (or
+   (when (and (-> ps :tkn literal?)
+              (binary-operator? (look ps 1)))
+     :literal)
+   (try
+     (let [ps-done (parse :mmp/fn-call ps)]
+       (when (-> ps-done :tkn binary-operator?) :fn-call))
+     (catch Exception _e nil))))
+
+(defparse :mmp/continuable-exp
+    
+
+;;; NEEDS WORK! See http://docs.jsonata.org/processing section "Path Processing"
 ;;; <path-exp> ::= <field> ('.' <path-continue>)? | <$id> ('.' <path-continue>)?
-(defparse :mmp/exp
+(defrecord MmPathExp [context continue])
+(defparse :mmp/path-exp
   [ps]
   (let [tkn (:tkn ps)
         tkn2 (look ps 1)]
+    (if (= tkn2 \.)
+      (as-> ps ?ps
+        (store ?ps :context :tkn)
+        (eat-token ?ps)
+        (eat-token ?ps)
+        (parse :mmp/path-continue ?ps)
+        (assoc ?ps :result (->MmPathExp (recall ?ps :context) (:result ?ps))))
+      (as-> ps ?ps
+        (eat-token ?ps)
+        (assoc ?ps :result (->MmPathExp tkn nil))))))
 
+(defrecord MmPathContinue [context continue])
+(defrecord MmPathFilter   [context predicate])
+(defrecord MmPathMap      [map-over-fn])
+;;; <path-continue> ::= <field> ('.' <path-continue>)? | <field> '[' <predicate> ']' | '(' <exp> ')'
+(defparse :mmp/path-continue
+  [ps]
+  (let [tkn (:tkn ps)
+        tkn2 (look ps 1)]
+    (cond (and (field? tkn) (= \. tkn2)) ; <field> . <path-continue>
+          (as-> ps ?ps
+            (store ?ps :context :tkn)
+            (eat-token ?ps)
+            (eat-token ?ps)
+            (parse :mmp/path-continue ?ps)
+            (assoc ?ps :result (->MmPathContinue (recall ?ps :context) (:result ?ps))))
+          (and (field? tkn) (= \[ tkn2)) ; <field> '[' <predicate> ']'
+          (as-> ps ?ps
+            (eat-token ?ps)
+            (store ?ps :context :tkn)
+            (eat-token ?ps)
+            (parse :mmp/predicate ?ps)
+            (eat-token ?ps #(= % \]))
+            (assoc ?ps :result (->MmPathFilter (recall ?ps :context) (:result ?ps))))
+          (= tkn \()                     ; '(' <exp> ')'
+          (as-> ps ?ps
+            (eat-token ?ps)
+            (parse :mmp/exp ?ps)
+            (store ?ps :fn)
+            (eat-token ?ps #(= % \)))
+            (assoc ?ps :result (->MmPathMap (recall ?ps :fn))))
+          (field? tkn)                   ; <field>                    
+          (as-> ps ?ps
+            (store ?ps :context :tkn)
+            (eat-token ?ps)
+            (assoc ?ps :result (->MmPathContinue (recall ?ps :context) nil)))
+          :else
+          (throw (ex-info "expected a parenthesis delimited expression or path continuation (a field followed by . or [)"
+                          {:got tkn :pstate ps})))))
+
+;;; <predicate> ::= <exp>            
+(defparse :mmp/predicate
+  [ps]
+  (parse :mm/exp ps))
 
 (defparse :mmp/primary-or-range
   [ps]
@@ -767,11 +851,11 @@
       (-> pstate (assoc :result tkn) eat-token)
       (throw (ex-info "expected a string literal" {:got tkn :pstate pstate})))))
 
-;;; literal ::= string | number | 'true' | 'false' | regex | <js-map>
+;;; literal ::= string | number | 'true' | 'false' | regex 
 (defparse :mmp/literal
   [pstate]
   (let [tkn (:tkn pstate)]
-    (cond (atomic-literal? tkn)
+    (cond (literal? tkn)
           (-> pstate (assoc :result tkn) eat-token)
           (= tkn \})  (parse :mmp/js-map)
           :else (throw (ex-info "expected a literal string, number, 'true', 'false' regex or js-map"
@@ -814,7 +898,7 @@
 (defparse :mmp/fn-call
   [ps]
   (as-> ps ?ps
-    (if (mm-builtin-fns (:tkn ?ps))
+    (if (builtin-fns (:tkn ?ps))
       (-> ?ps (store :fn-name :tkn) eat-token)
       (-> (parse :mmp/$id ?ps) (store :fn-name)))
     (eat-token ?ps \()
