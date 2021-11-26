@@ -7,14 +7,24 @@
   (:refer-clojure :exclude [+ - * /])
   (:require
    [app.model.util               :as util]
+   [app.model.mmp                :as mmp] ; POD for use of JaField and JaId (NYI). 
    [clojure.string               :as str]
-   [dk.ative.docjure.spreadsheet :as ss]
-   [taoensso.timbre              :as log]))
+   [dk.ative.docjure.spreadsheet :as ss]))
 
+(defn jsonata-flatten
+  "See http://docs.jsonata.org/processing section 'Sequences'"
+  [s]
+  (let [res (-> s flatten vec)
+        len (count res)]
+    (cond
+      (== 0 len) nil,
+      (== 1 len) (first res)
+      :else res)))
+  
 ;;; POD ToDo: Replace the body of the higher level functions with a macro. (Maybe?)
 
-(def $ "This is the JSONata context variable." (atom nil))
-(def $$ "This is the JSONata root variable." (atom nil))
+(def $ "The JSONata context variable." (atom nil))
+(def $$ "The JSONata root variable." (atom nil))
 
 ;;; POD No provisions for parameter destructuring. Okay?
 ;;; POD This jumps through some hoops to avoid ns-qualified params. Is there another way?
@@ -40,10 +50,25 @@
        ([~@(vals param-map)] (reset! $ ~@(rewrite body)))))))
 
 ;;;========================= JSONata built-ins  =========================================
-(defn* + "plus"   [x_ y] (clojure.core/+ x_ y))
-(defn* - "minus"  [x_ y] (clojure.core/- x_ y))
-(defn* * "times"  [x_ y] (clojure.core/* x_ y))
-(defn* / "divide" [x_ y] (double (clojure.core// x_ y)))
+(defn* + "plus" [x_ y]
+  (if (number? x_)
+    (clojure.core/+ x_ y)
+    (throw (ex-info "The left side of the '+' operator must evaluate to a number." {:op1 x_}))))
+
+(defn* - "minus" [x_ y]
+  (if (number? x_)
+    (clojure.core/- x_ y)
+    (throw (ex-info "The left side of the '-' operator must evaluate to a number." {:op1 x_}))))
+
+(defn* * "times"  [x_ y]
+    (if (number? x_)
+    (clojure.core/* x_ y)
+    (throw (ex-info "The left side of the '*' operator must evaluate to a number." {:op1 x_}))))
+
+(defn* / "divide" [x_ y]
+  (if (number? x_)
+    (double (clojure.core// x_ y))
+    (throw (ex-info "The left side of the '/' operator must evaluate to a number." {:op1 x_}))))
 
 (defn* $number
   " * Numbers are unchanged
@@ -64,7 +89,7 @@
   [v_]
   (if (and (vector? v_) (every? number? v_))
     (apply + v_)
-    (log/warn "In $sum, argument does not look like a vector of numbers.")))
+    (throw (ex-info "In $sum, argument does not look like a vector of numbers." {:value v_}))))
 
 ;;; ToDo $contains(), $split(), $replace()
 ;;; ToDo flags on regular expressions. /regex/flags  (the only flags are 'i' and 'm' (case insenstive, multi-line)).
@@ -87,33 +112,23 @@
   "Return the argument as a string."
   [s_] (str s_))
 
-;;; BTW, the reason I don't do ordinary 'entity' encoding (like with datalog) is that
-;;; some 'properties' have metadata. (That is, some xml/elements have xml/attributes.) 
-(defn access
+(defn access-internal
   "The JSONata . operator; it does an implicit map over the property."
   [obj prop]
-  (letfn [(get-one [obj prop]
-            (if (contains? obj prop)
-              (get obj prop)
-              (log/warn "Object does not contain property" prop)))]
-    ;; Could be a vector of content but also could be a vector of vectors of content.
-    ;; The latter because of JSONata's implicit 'map over' semantics. Don't go deeper.
-    (let [res (if (vector? obj)
-                (if (every? vector? obj)                                     ; then 'map over'
-                  (reduce (fn [r elem]
-                            (into r (mapv #(get-one % prop) (filter #(contains? % prop) elem))))
-                          []
-                          obj)
-                  (mapv #(get-one % prop) (filter #(contains? % prop) obj))) ; else usual 'complex content'
-                (get-one obj prop))]
-      ;; 2021-06-15 was just (if (> (count res) 1) res (first res)))))
-      ;; But that didn't work for {"InvoiceTotal": $sum($Sales.(Unit_Price * Qty))} ; POD investigate or remove this comment.
-      (reset! $ (cond (map? res) res,
-                      (and (vector? res) (> (count res) 1)) res,
-                      (vector? res) (first res)
-                      :else res)))))
+  ;; Could be a vector of content but also could be a vector of vectors of content.
+  ;; The latter because of JSONata's implicit 'map over' semantics. Don't go deeper.
+  (let [res (cond (and (vector? obj) (every? map? obj)) (mapv #(get % prop) (filter #(contains? % prop) obj)),
+                  (map? obj) (get obj prop),
+                  :else (throw (ex-info "Expected a map or vector of maps" {:got obj})))]
+    (jsonata-flatten res)))
 
+(defn* access "JSONata . operator" [obj_ prop] (access-internal obj_ prop))
+
+;;; POD Review value of meta in the following. 
 ;;;----------------- Higher Order Functions --------------------------------
+;;; These cannot access the context variable implicitly (by reduced arity).
+;;; Thus Account.Order.Product.ProductID.$map($, $string)
+;;; not  Account.Order.Product.ProductID.$map($string). Thus not defn*.
 (defn $map
   "Signature: $map(array, function)
 

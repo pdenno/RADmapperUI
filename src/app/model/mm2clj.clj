@@ -3,13 +3,12 @@
   (:require
    [app.model.util :as util]
    [app.model.mmp  :as mmp]
-   [app.model.old  :as old]
    [app.model.builtins :as bi]
    [clojure.pprint :refer (cl-format)]
    [clojure.spec.alpha :as s]
    [taoensso.timbre :as log]))
 
-(def debugging? (atom false))
+(def ^:dynamic *debugging?* false)
 (def diag (atom {}))
 (def tags (atom []))
 (def locals (atom [{}]))
@@ -21,11 +20,11 @@
 ;;;   - Look into why you can't do (defrewriter \. ...) That is, use something other than a keyword for the tag.
 ;;;   - All this stuff belongs in a library!
 
-;;; Similar to mmp/defparse except that it serves no role except to make debugging nicer.
+;;; Similar to ptag/defparse except that it serves no role except to make debugging nicer.
 ;;; You could eliminate this by global replace of "defrewrite" --> "defmethod rewrite" and removing defn rewrite.
 (defmacro defrewrite [tag [obj & keys-form] & body] 
   `(defmethod rewrite-meth ~tag [~'tag ~obj ~@(or keys-form '(& _))]
-     (when @debugging? (cl-format *out* "~A==> ~A~%" (util/nspaces (count @tags)) ~tag))
+     (when *debugging?* (cl-format *out* "~A==> ~A~%" (util/nspaces (count @tags)) ~tag))
      (swap! tags #(conj % ~tag))
      (swap! locals #(into [{}] %))
      (let [result# (try ~@body
@@ -33,7 +32,7 @@
                                              :rewrite-error? true}))]
      (swap! tags #(-> % rest vec))
      (swap! locals #(-> % rest vec))
-     (do (when @debugging? (cl-format *out* "~A<-- ~A returns ~S~%" (util/nspaces (count @tags)) ~tag result#))
+     (do (when *debugging?* (cl-format *out* "~A<-- ~A returns ~S~%" (util/nspaces (count @tags)) ~tag result#))
          result#))))
 
 (declare map-simplify remove-nils rewrite precedence op-precedence)
@@ -41,10 +40,11 @@
 
 (defn map-simplify
   "Recursively traverse the map structures changing records to maps, 
-   removing nil map values, and adding :_type_ value named after the record."
+   removing nil map values, and adding :_type value named after the record."
   [m]
-  (cond (record? m)
-        (-> {:_type_ (-> m .getClass .getSimpleName keyword)}
+  (cond (#{app.model.mmp.JaField app.model.mmp.JaId} (type m)) m ; These are preserved for use during execution. 
+        (record? m)
+        (-> {:_type (-> m .getClass .getSimpleName keyword)}
             (into (zipmap (keys m) (map map-simplify (vals m))))
             remove-nils),
         (coll? m) (mapv map-simplify m),
@@ -66,10 +66,6 @@
 
 (defmethod rewrite-meth \. [& args]
   (log/info "args= " args))
-
-(defrewrite \. [m]
-  (log/info "This too: args= " m))
-  
 
 (def mmp-constants #{:int :float :string})
 
@@ -96,7 +92,7 @@
 
 #_(defn rewrite-bi-access
   [[_ obj field-acc]]
-  (assert (= :MmFieldAccess (:type field-acc))) ; I don't think it can be an expression evaluating to a :MmFieldAccess 
+  (assert (= :JaFieldAccess (:type field-acc))) ; I don't think it can be an expression evaluating to a :JaFieldAccess 
   (log/info "r-b-a" obj field-acc)
   `(bi/access ~(rewrite obj) ~(:name field-acc)))
 
@@ -106,7 +102,7 @@
   obj)
 
 (defn rewrite [obj & keys]
-  (cond (map? obj)                  (rewrite-meth (:_type_ obj) obj keys)
+  (cond (map? obj)                  (rewrite-meth (:_type obj) obj keys)
         (vector? obj)               (mapv rewrite obj)
         #_#_(seq? obj)                  (macro-like obj) ; NOPE This does 'macro-like' things. 
         (string? obj)               obj
@@ -140,92 +136,92 @@
     (eval form)))
 
 ;;; Toplevel of rewriting
-(defrewrite :MmMapSpec [m]
+(defrewrite :JaMapSpec [m]
   (as-> m ?m
       (update-in ?m [:result :preamble :metadata-map] rewrite)
       (assoc  ?m :toplevel (make-map-fn ?m))
-      (dissoc ?m :max-calls :line :col :stack :tokens :local :tkn :call-count :bound-vars :result :_type_ :body)
+      (dissoc ?m :max-calls :line :col :stack :tokens :local :tkn :call-count :bound-vars :result :_type :body)
       (assoc  ?m :map-fn (user-eval (:toplevel ?m)))))
 
 ;;; This puts metadata on the function form for use by $map, $filter, $reduce, etc.
 ;;; User functions also translate using this, but don't use the metadata. 
-(defrewrite :MmAtaFn [m]
+(defrewrite :JaAtaFn [m]
   (let [vars (mapv #(-> % :name symbol) (:vars m))
         body (-> m :body rewrite)]
     `(-> (fn ~(mapv rewrite (:vars m)) ~body)
          (with-meta {:params '~vars :body '~body}))))
 
-(defrewrite :MmVarDecl [m]
+(defrewrite :JaVarDecl [m]
   (let [val (-> m :init-val rewrite)]
     (vector (-> m :var-id :name symbol)
-            (if (= :MmAtaFn (:_type_ val)) (:form val) val))))
+            (if (= :JaAtaFn (:_type val)) (:form val) val))))
             
-(defrewrite :MmJsMap
+(defrewrite :JaJsMap
   [m]
   `(-> {}
        ~@(map rewrite (:map-pairs m))))
 
-(defrewrite :MmMapPair
+(defrewrite :JaMapPair
   [m]
   `(assoc ~(:key m) ~(rewrite (:val m)))) ; POD maybe don't want keys to be keywords!
 
 (defn bi-access-rewrite
   "Walk the expression rewriting bi/access forms.
-   The second argument to a bi/access must be a map with :_type_ :MmFieldAccess."
+   The second argument to a bi/access must be a map with :_type :JaFieldAccess."
   [arg]
   (letfn [(rewrite-bi [x]
             (cond (seq? x) (map rewrite-bi x)
-                  (= (:_type_ x) :MmFieldAccess) (:name x)
+                  (= (:_type x) :JaFieldAccess) (:name x)
                   :else x))]
     (rewrite-bi arg)))
 
 (defrewrite 'bi/access [m]
   (log/info "bi/access"))
 
-(defrewrite :MmFieldAccess [m] (:name m))
+(defrewrite :JaFieldAccess [m] (:name m))
 
 ;;; POD bi-access-rewrite (rather than rewrite 2021-11-20). 
-(defrewrite :MmExp [m]
+(defrewrite :JaExp [m]
   (cond (not (:tail m)) (-> m :atom rewrite),
-        (= :MmExpBinopTail (-> m :tail :_type_)) (-> m reduce-bin-ops :bin-ops order-bin-ops bi-access-rewrite #_rewrite),
+        (= :JaExpBinopTail (-> m :tail :_type)) (-> m reduce-bin-ops :bin-ops order-bin-ops bi-access-rewrite #_rewrite),
         :else (throw (ex-info "Some other tail" {:tail (:tail m)}))))
 
-(defrewrite :MmExpBinopTail [m]
+(defrewrite :JaExpBinopTail [m]
   {:op    (-> m :bin-op rewrite)
    :rhs   (-> m :expr   rewrite)})
 
-(defrewrite :MmExpAtom [m]
+(defrewrite :JaExpAtom [m]
   (if (contains? m :tail)
     `(~'bi/aref ~(-> m :head rewrite) ; POD needs work
                        ~@(-> m :tail rewrite))
     (-> m :head rewrite)))
 
-(defrewrite :MmPrimaryFn [m]
+(defrewrite :JaPrimaryFn [m]
   `(bi/primary-fn ~(-> m :exp rewrite)))
 
-(defrewrite :MmId [m]
+(defrewrite :JaId [m]
   (if (or (:bound? m) (= \$ (get (:name m) 0))) ; POD drop the :bound? part???
     (-> m :name symbol)
     (throw (ex-info "Expected an ID that started with a $." {:arg m}))))
 
-#_(defrewrite :MmFieldAccess [m]
+#_(defrewrite :JaFieldAccess [m]
   (log/info "NOT THIS!")
   (:name m))
 
-(defrewrite :MmFnCall [m]
+(defrewrite :JaFnCall [m]
   (let [fname (:fn-name m)
         args (rewrite (:args m))]
     (if (mmp/builtin-fns fname)
       `(~(symbol "bi" fname) ~@args)
       `(~(symbol fname) ~@args))))
 
-(defrewrite :MmArrayAccess [m]
+(defrewrite :JaArrayAccess [m]
   (mapv rewrite (:exprs m)))
 
 (defrewrite :or [m]
   (log/info "m = " m))
 
-(defrewrite :MmRangeExp [m]
+(defrewrite :JaRangeExp [m]
   `(range ~(rewrite (:start m)) (inc ~(rewrite (:stop m)))))
 
 ;;; POD This isn't working! <=================== Investigate later. (Not important.)
@@ -259,7 +255,6 @@
    :mod         {:assoc :left :val 300}
    \/           {:assoc :left :val 300}
    \.           {:assoc :left :val 150} ; Means "left operand is a function; the operator is "apply". Guessing.
-   :primary-fn  {:assoc :left :val 850} ; Means "left operand is a function; the operator is "apply". Guessing.
    :<ident>     {:assoc :left :val 100}})
 
 (defn precedence [op]
@@ -270,34 +265,28 @@
 (defn rewrite*
   "mzn/parse-string, simplify, and rewrite, but with controls for partial evaluation, debugging etc.
    With no keys it does all steps without debug output."
-  [tag str & {:keys [simplify? rewrite? execute? file? debug? debug-parse? old?] :as opts}]
+  [tag str & {:keys [simplify? rewrite? execute? file? debug? debug-parse?] :as opts}]
   (let [all? (not (or (contains? opts :simplify?)
                       (contains? opts :rewrite?)
-                      (contains? opts :none?)))
-        mmp-db? @mmp/debugging?
-        db?           @debugging?]
-    (reset! mmp/debugging? debug-parse?)
-    (reset!      debugging? debug?)
-    (let [result (-> (if old?
-                       (old/parse-string tag (if file? (slurp str) str))
-                       (mmp/parse-string tag (if file? (slurp str) str)))
-                     :result
-                     (cond->
-                         (or all? rewrite? simplify?) map-simplify
-                         (or all? rewrite?)           rewrite))] 
-      (reset! mmp/debugging? mmp-db?)
-      (reset!     debugging?     db?)
-      (cond execute? ((:map-fn result))
-            rewrite? (if (= tag :mmp/MapSpec) (:toplevel result) result)
-            :else result))))
+                      (contains? opts :none?)))]
+    (binding [*debugging?* debug?
+              mmp/*debugging?* debug-parse?]
+      (let [result (-> (mmp/parse-string tag (if file? (slurp str) str))
+                       :result
+                       (cond->
+                           (or all? rewrite? simplify?) map-simplify
+                           (or all? rewrite?)           rewrite))]
+        (cond execute? ((:map-fn result))
+              rewrite? (if (= tag :ptag/MapSpec) (:toplevel result) result)
+              :else result)))))
 
-;;; In the case of $a + $b   the Expr      has :tail {:_type_ :MmExpBinopTail, :bin-op \+,...
-;;; In the case of $a[i]     the Expr      has :tail {:_type_ :MmArrayAccess ...
+;;; In the case of $a + $b   the Expr      has :tail {:_type :JaExpBinopTail, :bin-op \+,...
+;;; In the case of $a[i]     the Expr      has :tail {:_type :JaArrayAccess ...
 ;;; In the case of $a.(b*c)  is a function call. No tail (except for the arg, of course).
 (defn reduce-bin-ops
   "Replace nested binary operations/operands with a flat vector (bvec) [operand, op, operand...] in :bin-ops"
   [exp]
-  (cond (and (= (:_type_ exp) :MmExp) (:tail exp)) ; a + b
+  (cond (and (= (:_type exp) :JaExp) (:tail exp)) ; a + b
         (let [tail    (-> exp :tail :expr reduce-bin-ops :bin-ops)
               bin-ops (-> (or (:bin-ops exp) []) ; Reduce the head and op... 
                           (conj (-> exp :atom rewrite reduce-bin-ops)) 
@@ -307,7 +296,7 @@
             (assoc  ?e :bin-ops bin-ops)
             (dissoc ?e :atom) ; eliminate the parts reduced (atom and tail). 
             (dissoc ?e :tail))),
-        (= (:_type_ exp) :MmExp) ; no tail (Array access and others). 
+        (= (:_type exp) :JaExp) ; no tail (Array access and others). 
         (-> exp
             (cond-> (not (:bin-ops exp)) (assoc :bin-ops []))
             (update :bin-ops #(conj % (-> exp :atom rewrite reduce-bin-ops)))
@@ -430,7 +419,7 @@
   [str & {:keys [reduce? file?] :as opts}]
   (let [all? (not (or (contains? opts :rewrite?)
                       (contains? opts :reduce?)))
-        mmp-struct (rewrite* ::mmp/expr (if file? (slurp str) str) :simplify? true)]
+        mmp-struct (rewrite* :ptag/expr (if file? (slurp str) str) :simplify? true)]
     (cond-> mmp-struct
       (or all? reduce?) reduce-bin-ops
       all? :bin-ops

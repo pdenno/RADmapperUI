@@ -11,7 +11,6 @@
   []
   (binding [*ns* (find-ns 'app.model.mmp)]
     (alias 'bi  'app.model.builtins)
-    (alias 'old 'app.model.old)
     (alias 'm2c 'app.model.mm2clj)))
 
 (deftest whole-spec-no-error

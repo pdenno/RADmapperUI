@@ -5,8 +5,7 @@
    [clojure.pprint :refer (cl-format)]
    [clojure.string :as str]
    [clojure.set    :as sets]
-   [clojure.spec.alpha :as s]
-   [taoensso.timbre :as log]))
+   [clojure.spec.alpha :as s]))
 
 ;;; The 'defparse' parsing functions pass around complete state. 
 ;;; The 'parse state' (AKA pstate) is a map with keys:
@@ -19,16 +18,16 @@
 ;;;   :local   - temporarily stored parse content used later to form a complete grammar element.
 ;;;              It is a vector (stack) of maps. On entry, defparse pushes a new empty map on it; 
 ;;;              on exit, it pops it. Macros store and recall push onto the top map of the stack.
-;;;              For example use, see :mmp/MapSpec and parse-list-terminated.
+;;;              For example use, see :ptag/MapSpec and parse-list-terminated.
 
 ;;; $id in the grammar is an identifier that starts with a '$'. For example, $sum, or $my-var.
 
 ;;; ToDo:
 ;;;   0) Need bi/*, bi/+ etc. with 1 and 2 args. 
-;;;   1) All MmId are MmVar (or something like that). 
-;;;   2) Simplify MmId. We don't care about bound? ??? Or is there useful checking to be done there?
+;;;   1) All JaId are JaVar (or something like that). 
+;;;   2) Simplify JaId. We don't care about bound? ??? Or is there useful checking to be done there?
 
-(def debugging? (atom false))
+(def ^:dynamic *debugging?* false)
 (def diag (atom nil))
 (def small (slurp "./data/map-examples/medium-ata.mmap"))
 
@@ -61,22 +60,21 @@
 
 (def numeric-operators #{\+, \-, \*, \/, \%,  :range})
 (def comparison-operators #{\=, \<, \>, :!=, :>= :<= "in"})
-(def boolean-operators #{"and" "or"})
+(def boolean-operators #{:and :or})
 (def string-operators #{\&})
-(def binary-operator? (sets/union numeric-operators comparison-operators boolean-operators string-operators))
+(def path-operator #{\.})
+(def binary-operator? (sets/union numeric-operators comparison-operators boolean-operators string-operators path-operator))
 ;;; POD see also http://docs.jsonata.org/other-operators; I'm not doing everything yet, just the binary ones.
 
 (def ^:private syntactic ; chars that are valid tokens in themselves. 
-  #{\[, \], \(, \), \{, \}, \=, \,, \., \:, \;, \*, \+, \/, \-, \<, \>, \%, \&, \\})
+  #{\[, \], \(, \), \{, \}, \=, \,, \., \:, \;, \*, \+, \/, \-, \<, \>, \%, \&, \\, \?})
 
 (def ^:private long-syntactic ; chars that COULD start a multi-character syntactic elements. 
   #{\<, \>, \=, \., \:, \/}) ; Don't put eol-comment (//) here. \/ is for regex vs divide.
 
-(defrecord MmOp [name])
-(defrecord MmId [name bound?])
-(defrecord MmField [name])
-(defrecord MmAtaVar [name])
-(defrecord MmEOLcomment [text])
+(defrecord JaId [id-name bound? _type])
+(defrecord JaField [field-name _type])
+(defrecord JaEOLcomment [text])
 
 ;;; (regex-from-string "/abc\\/.*/ );") 
 (defn regex-from-string 
@@ -156,7 +154,7 @@
     ;(cl-format *out* "~%ws = ~S~%c = ~S~%STREAM = ~S" ws c stream)
     (or  (and (empty? s) {:ws ws :raw "" :tkn :eof})                    ; EOF
          (when-let [[_ cm] (re-matches #"(?s)(\/\/[^\n]*).*" s)]        ; EOL comment
-           {:ws ws :raw cm :tkn (->MmEOLcomment cm)})
+           {:ws ws :raw cm :tkn (->JaEOLcomment cm)})
          (and (long-syntactic c) (read-long-syntactic s ws tkns))    ; /regex-pattern/ ++, <=, == etc. 
          (and (syntactic c) {:ws ws :raw (str c) :tkn c})            ; literal syntactic char.
          (when-let [[_ num] (re-matches #"(?s)(\d+(\.\d+(e[+-]?\d+)?)?).*" s)]
@@ -170,8 +168,8 @@
             (and (keywords word) {:ws ws :raw word :tkn (keyword word)})
             (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)] ; two types of 'identiers': fields, $ids
               (if (str/starts-with? id "$")
-                {:ws ws :raw id :tkn (->MmId id nil)}
-                {:ws ws :raw id :tkn (->MmField id)}))))
+                {:ws ws :raw id :tkn (->JaId id nil :JaId)}
+                {:ws ws :raw id :tkn (->JaField id :JaField)}))))
          (throw (ex-info "Char starts no known token: " {:raw c :line line})))))
 
 (defn tokenize
@@ -222,7 +220,7 @@
         (assoc :tkn  (or (:tkn next-up) :eof))
         (assoc :line (:line next-up))
         (assoc :col  (:col next-up))
-        (assoc :tokens (vec (rest (:tokens pstate)))))))
+        (assoc :tokens (-> pstate :tokens rest vec)))))
 
 (defn eat-token
   "Move head of :tokens to :tkn ('consuming' the old :tkn) With 2 args, test :tkn first."
@@ -282,7 +280,7 @@
 
 (defmacro defparse [tag [pstate & keys-form] & body]
   `(defmethod parse ~tag [~'tag ~pstate ~@(or keys-form '(& _))]
-     (when @debugging? (cl-format *out* "~%~A==> ~A" (util/nspaces (* 3 (-> ~pstate :stack count))) ~tag))
+     (when *debugging?* (cl-format *out* "~%~A==> ~A" (util/nspaces (* 3 (-> ~pstate :stack count))) ~tag))
      (if (<= (:call-count ~pstate) (:max-calls ~pstate))
        (as-> ~pstate ~pstate
          (update ~pstate :call-count inc)
@@ -291,7 +289,7 @@
          ~@body
          (if (not-empty (:stack ~pstate)) (update ~pstate :stack pop) ~pstate)
          (update ~pstate :local #(vec (rest %)))
-         (do (when @debugging? (cl-format *out* "~%~A<-- ~A   ~S"
+         (do (when *debugging?* (cl-format *out* "~%~A<-- ~A   ~S"
                                           (util/nspaces (* 3 (-> ~pstate :stack count)))
                                           ~tag
                                           (:result ~pstate)))
@@ -327,8 +325,8 @@
 (defn make-pstate
   "Make a parse state map from tokens, includes separating comments from code."
   [tokens+comments]
-  (let [tokens   (remove #(instance? MmEOLcomment (:tkn %)) tokens+comments)
-        comments (filter #(instance? MmEOLcomment (:tkn %)) tokens+comments)]
+  (let [tokens   (remove #(instance? JaEOLcomment (:tkn %)) tokens+comments)
+        comments (filter #(instance? JaEOLcomment (:tkn %)) tokens+comments)]
   {:tokens (vec tokens)
    :tkn (-> tokens first :tkn)
    :stack []
@@ -341,11 +339,11 @@
   "Toplevel parsing function.
   NB: This function is typically used for debugging with a literal string argument.
   If the text is intended to have JS escape, \\, in it, it has to be escaped!"
-  ([str] (parse-string :mmp/MapSpec str))
+  ([str] (parse-string :ptag/MapSpec str))
   ([tag str]
    (let [pstate (->> str tokenize make-pstate (parse tag))]
      (if (not= (:tkn pstate) :eof)
-       (do (when @debugging? (cl-format *out* "~2%*** Tokens remain. pstate=~A ~%" pstate))
+       (do (when *debugging?* (cl-format *out* "~2%*** Tokens remain. pstate=~A ~%" pstate))
            pstate)
        pstate))))
 
@@ -366,7 +364,7 @@
 (defn parse-file
   "Parse a whole file given a filename string."
   [filename]
-  (parse-string :mmp/MapSpec (-> filename slurp esc-esc)))
+  (parse-string :ptag/MapSpec (-> filename slurp esc-esc)))
 
 (defn parse-ok?
   "Return true if the string parses okay."
@@ -380,9 +378,9 @@
 (defn parse-list
   "Does parse parametrically for <open-char> [ <item> <char-sep>... ] <close-char>"
   ([pstate char-open char-close char-sep]
-   (parse-list pstate char-open char-close char-sep :mmp/exp))
+   (parse-list pstate char-open char-close char-sep :ptag/exp))
   ([pstate char-open char-close char-sep parse-tag]
-   (when @debugging?
+   (when *debugging?*
      (cl-format *out* "~%>>>>>>>>>>>>>> parse-list (~A) >>>>>>>>>>>>>>>>>>" parse-tag))
    (let [final-ps
          (as-> pstate ?ps
@@ -401,7 +399,7 @@
                  (parse parse-tag ?ps1)
                  (update-in ?ps1 [:local 0 :items] conj (:result ?ps1))
                  (recur (cond-> ?ps1 (= char-sep (:tkn ?ps1)) (eat-token char-sep)))))))]
-     (when @debugging?
+     (when *debugging?*
        (println "\nCollected" (:result final-ps))
        (println "\n<<<<<<<<<<<<<<<<<<<<< parse-list <<<<<<<<<<<<<<<<<<<<<<<"))
      final-ps)))
@@ -410,8 +408,8 @@
   "Does parse parametrically for '[ <item> ','... ] <terminator>'. Does not eat terminator."
   [pstate & {:keys [term-fn sep-fn parse-tag] :or {sep-fn #(= \; %)
                                                    term-fn #(= \} %)
-                                                   parse-tag :mmp/exp}}]
-  (when @debugging?
+                                                   parse-tag :ptag/exp}}]
+  (when *debugging?*
     (cl-format *out* "~%>>>>>>>>>>>>>> parse-list-terminated (~A) >>>>>>>>>>>>>>>>>>" parse-tag))
   (let [final-ps
         (as-> pstate ?ps
@@ -425,58 +423,58 @@
                 (parse parse-tag ?ps)
                 (update-in ?ps [:local 0 :items] conj (:result ?ps))
                 (recur (cond-> ?ps (sep-fn (:tkn ?ps)) (eat-token #{\,\;})))))))]
-    (when @debugging?
+    (when *debugging?*
       (println "\nCollected" (:result final-ps))
       (println "\n<<<<<<<<<<<<<<<<< parse-list-terminated <<<<<<<<<<<<<<<<"))
     final-ps))
 
 ;;; <builtin-num-bin-op> ::= + | - | * | / | div | mod
 (def builtin-num-bin-op #{\+ \- \* \/ \% :div :mod})
-(defparse-auto :mmp/builtin-num-bin-op builtin-num-bin-op)
+(defparse-auto :ptag/builtin-num-bin-op builtin-num-bin-op)
 
 ;;; :range is NOT a bin-op!
 ;;;  <builtin-bin-op> ::= . | & | < | > | <= | >= | == | = | != | and | or
 (def builtin-bin-op
   (into #{\. \< \> :<= :>= :== \= :not= \& :and :or}
         builtin-num-bin-op))
-(defparse-auto :mmp/builtin-bin-op builtin-bin-op)
+(defparse-auto :ptag/builtin-bin-op builtin-bin-op)
 
 ;;; <builtin-num-un-op> ::= + | -
 (def builtin-num-un-op #{\+, \-})
-(defparse-auto :mmp/builtin-num-un-op builtin-num-un-op)
+(defparse-auto :ptag/builtin-num-un-op builtin-num-un-op)
 
 ;;; <builtin-un-op> ::= "not" | <builtin-num-un-op>
 (def builtin-un-op (conj builtin-num-un-op :not))
-(defparse-auto :mmp/builtin-un-op builtin-un-op)
+(defparse-auto :ptag/builtin-un-op builtin-un-op)
 
 ;;; <builtin-op> ::= <builtin-bin-op> | <builtin-un-op>
 (def builtin-op
   (sets/union builtin-bin-op
               builtin-un-op))
-(defparse-auto :mmp/builtin-op builtin-op)
+(defparse-auto :ptag/builtin-op builtin-op)
 
-(defparse-auto :mmp/builtin-fn builtin-fns)
+(defparse-auto :ptag/builtin-fn builtin-fns)
 
-(defn id?    [x] (instance? MmId x))
-(defn field? [x] (instance? MmField x))
+(defn id?    [x] (instance? JaId x))
+(defn field? [x] (instance? JaField x))
 (defn ident? [x] (or (id? x) (field? x))) ; POD useful?
 
 ;;;======================================================================================
 ;;;=============================== Message Mapper Grammar ===============================
 (s/def ::MapSpec (s/keys :req-un [::body]))
-(defrecord MmMapSpec [name preamble bound-vars body])
+(defrecord JaMapSpec [name preamble bound-vars body])
 ;;; <transform> ::= ( 'transform' <id> '{' <preamble> '}' )? ( '('  <global-params>* <js-map>* ')' | <js-map>* )
-(defparse :mmp/MapSpec ; top-level grammar element. 
+(defparse :ptag/MapSpec ; top-level grammar element. 
   [pstate]
   (let [has-bindings? (atom nil)] ; <exp> wrapped in parentheses could just be a primary. 
     (as-> pstate ?ps
       (if (= :transform (:tkn ?ps))
         (as-> ?ps ?ps1
           (eat-token ?ps1 :transform)
-          (parse :mmp/$id ?ps1)
+          (parse :ptag/id ?ps1)
           (store ?ps1 :trans-name)
           (eat-token ?ps1 \{)
-          (parse :mmp/preamble ?ps1)
+          (parse :ptag/preamble ?ps1)
           (store ?ps1 :preamble)
           (eat-token ?ps1 \})
           (eat-token ?ps1 \;))
@@ -491,7 +489,7 @@
                       (cond (empty? tvec) ps
                             (not (find-token tvec :binding :stop-pos (min balance-pos (-> tvec count dec)))) ps
                             :else (let [new-ps (as-> ps ?ps2
-                                                 (parse :mmp/var-decl ?ps2)
+                                                 (parse :ptag/var-decl ?ps2)
                                                  (update-in ?ps2 [:local 0 :bound-vars] conj (:result ?ps2))
                                                  (assoc ?ps2 :bound-vars (-> ?ps2 :local first :bound-vars))) ; update for immediate use.
                                         new-tvec (subvec tvec (- (count tvec) (-> new-ps :tokens count)))]
@@ -499,34 +497,34 @@
                                     (recur new-ps new-tvec)))))
             (throw (ex-info "Unbalanced open parenthesis" {:pstate ?ps}))))
         ?ps)
-      (parse :mmp/exp ?ps)
+      (parse :ptag/exp ?ps)
       (store ?ps :body)
       (if @has-bindings? (eat-token ?ps \)) ?ps)
-      (assoc ?ps :result (->MmMapSpec (recall ?ps :trans-name)
+      (assoc ?ps :result (->JaMapSpec (recall ?ps :trans-name)
                                       (recall ?ps :preamble)
                                       (recall ?ps :bound-vars)
                                       (recall ?ps :body))))))
 
 ;;; id-type-pair ::= <$id> ':=' <exp> ';'
-(defrecord MmVarDecl [var-id init-val])
-(defparse :mmp/var-decl
+(defrecord JaVarDecl [var-id init-val])
+(defparse :ptag/var-decl
   [pstate]
   (as-> pstate ?ps
-    (parse :mmp/$id ?ps)
+    (parse :ptag/id ?ps)
     (store ?ps :param-id)
     (if (builtin-fns (recall ?ps :param-id))
       ;; POD Needs work. This won't be seen currently. Instead get an error "expecting an $id"
       (throw (ex-info (str "Attempting to rebind the built-in fn " (recall ?ps :param-id)) {}))
       ?ps)
     (eat-token ?ps :binding)
-    (parse :mmp/exp ?ps)
+    (parse :ptag/exp ?ps)
     (store ?ps :init-val)
     (eat-token ?ps \;)
-    (assoc ?ps :result (->MmVarDecl (recall ?ps :param-id)
+    (assoc ?ps :result (->JaVarDecl (recall ?ps :param-id)
                                     (recall ?ps :init-val)))))
 
 (def preamble-key? #{:source :target :library :metadata})
-(defparse :mmp/preamble
+(defparse :ptag/preamble
   [pstate]
   (as-> pstate ?ps
     (assoc-in ?ps [:local 0 :preamble-decls] [])
@@ -536,75 +534,75 @@
         (recur
          (as-> ps ?ps1
            (cond (= (:tkn ps) :source)
-                 (parse :mmp/source ?ps1)
+                 (parse :ptag/source ?ps1)
                  (= (:tkn ps) :target)
-                 (parse :mmp/target ?ps1)
+                 (parse :ptag/target ?ps1)
                  (= (:tkn ps) :library)
-                 (parse :mmp/library ?ps1)
+                 (parse :ptag/library ?ps1)
                  (= (:tkn ps) :metadata)
-                 (parse :mmp/metadata ?ps1))
+                 (parse :ptag/metadata ?ps1))
            (update-in ?ps1 [:local 0 :preamble-decls] conj (:result ?ps1))))))
     (assoc ?ps :result (recall ?ps :preamble-decls))))
 
-(defrecord MmSource [uri source-alias])
-(defparse :mmp/source
+(defrecord JaSource [uri source-alias])
+(defparse :ptag/source
   [pstate]
   (as-> pstate ?ps
     (eat-token ?ps :source)
     (store ?ps :uri :tkn)
     (eat-token ?ps string?)
     (eat-token ?ps \:)
-    (parse :mmp/$id ?ps)
+    (parse :ptag/id ?ps)
     (eat-token ?ps \;)
-    (assoc ?ps :result (->MmSource (recall ?ps :uri) (:result ?ps)))))
+    (assoc ?ps :result (->JaSource (recall ?ps :uri) (:result ?ps)))))
 
-(defrecord MmTarget [uri target-alias])
-(defparse :mmp/target
+(defrecord JaTarget [uri target-alias])
+(defparse :ptag/target
   [pstate]
   (as-> pstate ?ps
     (eat-token ?ps :target)
     (store ?ps :uri :tkn)
     (eat-token ?ps string?)
     (eat-token ?ps \:)
-    (parse :mmp/$id ?ps)
+    (parse :ptag/id ?ps)
     (eat-token ?ps \;)
-    (assoc ?ps :result (->MmTarget (recall ?ps :uri) (:result ?ps)))))
+    (assoc ?ps :result (->JaTarget (recall ?ps :uri) (:result ?ps)))))
 
-(defrecord MmLibrary [uri library-alias])
-(defparse :mmp/library
+(defrecord JaLibrary [uri library-alias])
+(defparse :ptag/library
   [pstate]
   (as-> pstate ?ps
     (eat-token ?ps :library)
     (store ?ps :uri :tkn)
     (eat-token ?ps string?)
     (eat-token ?ps \:)
-    (parse :mmp/$id ?ps)
+    (parse :ptag/id ?ps)
     (eat-token ?ps \;)
-    (assoc ?ps :result (->MmLibrary (recall ?ps :uri) (:result ?ps)))))
+    (assoc ?ps :result (->JaLibrary (recall ?ps :uri) (:result ?ps)))))
 
-(defrecord MmMetadata [metadata-map])
-(defparse :mmp/metadata
+(defrecord JaMetadata [metadata-map])
+(defparse :ptag/metadata
   [pstate]
   (as-> pstate ?ps
     (eat-token ?ps :metadata)
-    (parse-list ?ps \{ \} \, :mmp/map-pair)
-    (assoc ?ps :result (->MmMetadata (:result ?ps)))))
+    (parse-list ?ps \{ \} \, :ptag/map-pair)
+    (assoc ?ps :result (->JaMetadata (:result ?ps)))))
 
-(defrecord MmVarType [type-name])
-(defparse :mmp/type ; POD Needs work
+(defrecord JaVarType [type-name])
+(defparse :ptag/type ; POD Needs work
   [pstate]
   (as-> pstate ?ps
-      (assoc ?ps :result (->MmVarType (:tkn ?ps)))
+      (assoc ?ps :result (->JaVarType (:tkn ?ps)))
       (eat-token ?ps #(or (builtin-type %) (id? %)))))
 
 ;;; This should return a <call-exp> at the end of path.
-(defparse :mmp/map-call
+(defparse :ptag/map-call
   [pstate]
-  (parse :mmp/exp pstate)) 
+  (parse :ptag/exp pstate)) 
 
-(defparse :mmp/map-comprehension
+(defparse :ptag/map-comprehension
   [pstate]
-  (parse :mmp/list-comprehension pstate))
+  (parse :ptag/list-comprehension pstate))
       
 ;;;--------------------- exp ----------------------------------------------------------
 (defn literal? [tkn]
@@ -613,120 +611,115 @@
       (#{:true :false} tkn)
       (= java.util.regex.Pattern (type tkn))))
 
-(defrecord MmExpUnOp [uni-op exp])
+(defmacro cont-mac
+  "Abbreviation of tedious code."
+  [var tags]
+  `(or ~@(map (fn [tag]
+                `(try (let [ps-done# (parse ~tag ~var)
+                            tkn# (:tkn ps-done#)]
+                        (when (binary-operator? tkn#) {:operand-tag ~tag}))
+                      (catch Exception _e# nil)))
+              tags)))
 
-;;; One challenge here is to disallow product.$ident. I think once you get on a path, you have to continue it with fields only,
-;;; though it can be terminated with mapping over the context variable using <delimited exp>
-;;; An expression that starts with an field applies to the context variable.
+(defn operand-exp?
+  "Return one of [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited] if the front
+   of the token stack is something that could be continued as a binary expression, followed by a binary operator.
+   This is called by the <exp> grammar rule, so you can't use it to anticipate something that starts with an
+   expression such as <exp> ? <exp> : <exp>. That would result in a non-consuming loop."
+  [ps]
+  (binding [*debugging?* false] ; I don't think we need to see this!
+    (cont-mac ps [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited])))
 
-;;; <exp>           ::= <builtin-un-op> <exp> | <delimited-exp>  | <binary-exp> | <if-exp> | <fn-call> | <path-exp> | <js-map> | <literal>
-;;; <path-exp>      ::= <field> ('.' <path-continue>)? | <$id> '.' <path-continue>
-;;; <path-continue> ::= <field> ('.' <path-continue>)? | <field> '[' <predicate> ']' | <delimited-exp>
-;;; <binary-exp>    ::= <continuable-exp> <binary-op> <exp> 
+(defparse :ptag/field
+  [ps]
+  (as-> ps ?ps
+    (assoc ?ps :result (:tkn ?ps))
+    (eat-token ?ps field?)))
+
+(defparse :ptag/id
+  [ps]
+  (as-> ps ?ps
+    (assoc ?ps :result (:tkn ?ps))
+    (eat-token ?ps id?)))
+
+;;; <exp>           ::= (<builtin-un-op> <exp> | <binary-exp> | <delimited-exp> | <fn-call> | <literal> | <field> | <$id>) ('?' <conditional-tail>)?
+;;; <binary-exp>    ::= "<operand-exp>" <binary-op> <exp> 
 ;;; <predicate>     ::= <exp>
 ;;; <literal>       ::= <atomic-literal> | <js-map>
-(defparse :mmp/exp
+(defparse :ptag/exp
+  [ps & {:keys [suppress-tail?]}]
+  (let [tkn   (:tkn ps)
+        tkn2  (look ps 1)
+        {:keys [operand-tag] :as binary-success?} (operand-exp? ps)
+        base-ps (cond (builtin-un-op tkn) (parse :ptag/unary-op-exp ps),            ; <unary-op-exp>
+                      binary-success?                                              ; <binary-exp> 
+                      (parse :ptag/binary-exp ps :operand-tag operand-tag),
+                      (#{\( \[} tkn) (parse :ptag/delimited-exp ps),                ; <delimited-exp>
+                      (= tkn :function) (parse :ptag/fn-def ps),
+                      (and (or (builtin-fns tkn) (id? tkn)) (= \( tkn2))           ; <fn-call>
+                      (parse :ptag/fn-call ps),
+                      (or (literal? tkn) (= \{ tkn)) (parse :ptag/literal ps),      ; <literal> (includes JS maps)
+                      (or (id? tkn) (field? tkn))                                  ; <field> or <$id>
+                      (as-> ps ?ps
+                        (assoc ?ps :result tkn)
+                        (eat-token ?ps)),
+                      :else
+                      (throw (ex-info "expected an unary-op, (, 'if', fn-call, literal, $id, or path element"
+                                      {:got tkn :pstate ps})))]
+    (if (and (= \? (:tkn base-ps)) (not suppress-tail?))
+      (parse :ptag/conditional-tail base-ps :predicate (:result base-ps))
+      base-ps)))
+
+;;; <binary-exp>    ::= "<operand-exp>" <binary-op> <exp> 
+(defrecord JaBinOpExp [exp1 bin-op exp2])
+(defparse :ptag/binary-exp
+  [ps & {:keys [operand-tag]}]
+  (as-> ps ?ps
+    (parse operand-tag ?ps) ; Parametric tag!
+    (store ?ps :operand1)
+    (store ?ps :op :tkn)
+    (eat-token ?ps binary-operator?)
+    (parse :ptag/exp ?ps :suppress-tail? true) ; Suppress-tail? so that the caller can consume it. 
+    (assoc ?ps :result (->JaBinOpExp (recall ?ps :operand1) (recall ?ps :op) (:result ?ps)))))
+
+(defrecord JaConditionalExp [predicate exp1 exp2])
+;;; <conditional-tail> ::= '?'  <exp> ':' <exp>
+(defparse :ptag/conditional-tail
+  [ps & {:keys [predicate]}]
+  (as-> ps ?ps
+    (eat-token ?ps \?)
+    (parse :ptag/exp ?ps)
+    (store ?ps :then)
+    (eat-token ?ps \:)
+    (parse :ptag/exp ?ps)
+    (assoc ?ps :result (->JaConditionalExp predicate
+                                           (recall ?ps :then)
+                                           (:result ?ps)))))
+
+(defrecord JaUniOpExp [uni-op exp])
+(defparse :ptag/unary-op-exp
   [ps]
-  (let [tkn (:tkn ps)
-        tkn2 (look ps 1)]
-    (cond (builtin-un-op tkn)                                           ; <builtin-un-op> <exp>
-          (as-> ps ?ps
-            (eat-token ?ps)
-            (parse :mmp/exp ?ps)
-            (assoc ?ps :result (->MmExpUnOp tkn (:result ?ps)))),
-          (#{\( \[} tkn) (parse :mmp/delimited-exp ps),                 ; <delimited-exp>
-          (= tkn :function) (parse :mmp/ata-fn ps),
-          (= tkn :if) (parse :mmp/if-exp ps),                           ; <if-exp>
-          (and (or (builtin-fns tkn) (id? tkn)) (= \( tkn2))            ; <fn-call>
-          (parse :mmp/fn-call ps)
-          (or (literal? tkn) (= \{ tkn)) (parse :mmp/literal ps)        ; <literal>
-          (or (id? tkn) (field? tkn)) (parse :mmp/path-exp ps)          ; <path-exp>
-          :else
-          (throw (ex-info "expected an unary-op, (, 'if', fn-call, literal, $id, or path element"
-                          {:got tkn :pstate ps})))))
+  (as-> ps ?ps
+    (store ?ps :op :tkn)
+    (eat-token ?ps)
+    (parse :ptag/exp ?ps)
+    (assoc ?ps :result (->JaUniOpExp (recall ?ps :op) (:result ?ps)))))
 
-;;; POD Maybe rewrite MmPathExp (which needs to be extended anyway!) to use this.
-;;; Funny that I never thought of doing this before! Perhaps some advantages of immutability eluded me!
-;;; I think that using this generally is a matter of enforcing operator precedence a.b.c + d.e.f
-(defn continuable?
-  "Return one of #{:literal, :field, :$id, :fn-call :if-exp} if the front of the token stack is 
-   something that could be continued as a binary expression, followed by a binary operator."
+(defrecord JaMapExp [exp])
+(defrecord JaFilterExp [exp])
+(defparse :ptag/delimited-exp
   [ps]
-  (or
-   (when (and (-> ps :tkn literal?)
-              (binary-operator? (look ps 1)))
-     :literal)
-   (try
-     (let [ps-done (parse :mmp/fn-call ps)]
-       (when (-> ps-done :tkn binary-operator?) :fn-call))
-     (catch Exception _e nil))))
+  (let [delim (:tkn ps)]
+    (as-> ps ?ps
+      (eat-token ?ps #{\( \[})
+      (parse :ptag/exp ?ps)
+      (store ?ps :exp)
+      (eat-token ?ps (if (= \( delim) \) \]))
+      (assoc ?ps :result (if (=  \( delim)
+                           (->JaMapExp (recall ?ps :exp))
+                           (->JaFilterExp (recall ?ps :exp)))))))
 
-(defparse :mmp/continuable-exp
-    
-
-;;; NEEDS WORK! See http://docs.jsonata.org/processing section "Path Processing"
-;;; <path-exp> ::= <field> ('.' <path-continue>)? | <$id> ('.' <path-continue>)?
-(defrecord MmPathExp [context continue])
-(defparse :mmp/path-exp
-  [ps]
-  (let [tkn (:tkn ps)
-        tkn2 (look ps 1)]
-    (if (= tkn2 \.)
-      (as-> ps ?ps
-        (store ?ps :context :tkn)
-        (eat-token ?ps)
-        (eat-token ?ps)
-        (parse :mmp/path-continue ?ps)
-        (assoc ?ps :result (->MmPathExp (recall ?ps :context) (:result ?ps))))
-      (as-> ps ?ps
-        (eat-token ?ps)
-        (assoc ?ps :result (->MmPathExp tkn nil))))))
-
-(defrecord MmPathContinue [context continue])
-(defrecord MmPathFilter   [context predicate])
-(defrecord MmPathMap      [map-over-fn])
-;;; <path-continue> ::= <field> ('.' <path-continue>)? | <field> '[' <predicate> ']' | '(' <exp> ')'
-(defparse :mmp/path-continue
-  [ps]
-  (let [tkn (:tkn ps)
-        tkn2 (look ps 1)]
-    (cond (and (field? tkn) (= \. tkn2)) ; <field> . <path-continue>
-          (as-> ps ?ps
-            (store ?ps :context :tkn)
-            (eat-token ?ps)
-            (eat-token ?ps)
-            (parse :mmp/path-continue ?ps)
-            (assoc ?ps :result (->MmPathContinue (recall ?ps :context) (:result ?ps))))
-          (and (field? tkn) (= \[ tkn2)) ; <field> '[' <predicate> ']'
-          (as-> ps ?ps
-            (eat-token ?ps)
-            (store ?ps :context :tkn)
-            (eat-token ?ps)
-            (parse :mmp/predicate ?ps)
-            (eat-token ?ps #(= % \]))
-            (assoc ?ps :result (->MmPathFilter (recall ?ps :context) (:result ?ps))))
-          (= tkn \()                     ; '(' <exp> ')'
-          (as-> ps ?ps
-            (eat-token ?ps)
-            (parse :mmp/exp ?ps)
-            (store ?ps :fn)
-            (eat-token ?ps #(= % \)))
-            (assoc ?ps :result (->MmPathMap (recall ?ps :fn))))
-          (field? tkn)                   ; <field>                    
-          (as-> ps ?ps
-            (store ?ps :context :tkn)
-            (eat-token ?ps)
-            (assoc ?ps :result (->MmPathContinue (recall ?ps :context) nil)))
-          :else
-          (throw (ex-info "expected a parenthesis delimited expression or path continuation (a field followed by . or [)"
-                          {:got tkn :pstate ps})))))
-
-;;; <predicate> ::= <exp>            
-(defparse :mmp/predicate
-  [ps]
-  (parse :mm/exp ps))
-
-(defparse :mmp/primary-or-range
+(defparse :ptag/primary-or-range
   [ps]
   (let [tkn (:tkn ps)
         tvec (token-vec ps)
@@ -735,89 +728,57 @@
     (cond (= \( tkn)                                   ; ( <exp> )
           (as-> ps ?ps
             (eat-token ?ps)
-            (parse :mmp/exp ?ps)
+            (parse :ptag/exp ?ps)
             (eat-token ?ps \))
             (assoc-in ?ps [:result :primary?] true))
           (and (= tkn \[)  close-pos range-pos (< range-pos close-pos))
-          (parse :mmp/range-exp ps),                   ; <range-exp>
-          (= tkn \[)  (parse :mmp/list ps))))
+          (parse :ptag/range-exp ps),                   ; <range-exp>
+          (= tkn \[)  (parse :ptag/list ps))))
 
 
-(defrecord MmArrayAccess [exprs])
+(defrecord JaArrayAccess [exprs])
 ;;;  <expr-atom-tail> ::= ε | <array-access-tail> <expr-atom-tail>
-(defparse :mmp/exp-atom-tail
+(defparse :ptag/exp-atom-tail
   [pstate]
   (if (= \[ (:tkn pstate))
     (as-> pstate ?ps
-      (parse :mmp/array-access-tail ?ps)
-      (assoc ?ps :result (->MmArrayAccess (:result ?ps))))
+      (parse :ptag/array-access-tail ?ps)
+      (assoc ?ps :result (->JaArrayAccess (:result ?ps))))
     (assoc pstate :result nil)))
 
-;;; <list-access-tail> :mmp/= "[" <exp> "," ... "]"
-(defparse :mmp/array-access-tail
+;;; <list-access-tail> :ptag/= "[" <exp> "," ... "]"
+(defparse :ptag/array-access-tail
   [pstate]
-  (parse-list pstate \[ \] \, :mmp/exp))
+  (parse-list pstate \[ \] \, :ptag/exp))
 
-(defrecord MmExpBinopTail [bin-op expr])
-;(defrecord MmPrimaryFn [exp])
-(defparse :mmp/exp-binop-tail
-  [ps]
-  (let [tkn  (:tkn ps)
-        tkn2 (look ps 1)]
-    (if (and (= tkn \.) (= tkn2 \()) ; Then PrimaryFn
-      (as-> ps ?ps
-        (eat-token ?ps \.)
-        (parse :mmp/exp ?ps)
-        (assoc ?ps :result
-               (->MmExpBinopTail
-                :primary-fn 
-                (:result ?ps))))
-      ;; POD I think the grammar is botched here. The [ ] should be BNF optional, not terminals!
-      ;; <expr-binop-tail> ::= "[" <bin-op> <exp> "]"
-      (as-> ps ?ps
-        (parse :mmp/bin-op ?ps)
-        (store ?ps :bin-op)
-        (parse :mmp/exp ?ps)
-        (assoc ?ps :result (->MmExpBinopTail
-                            (recall ?ps :bin-op)
-                            (:result ?ps)))))))
-
-;;; <bin-op> ::= <builtin-bin-op> (see list of them)
-(defparse :mmp/bin-op
-  [pstate]
-  (let [tkn (:tkn pstate)]
-    (if (builtin-bin-op tkn)
-      (-> pstate (assoc :result tkn) eat-token)
-      (throw (ex-info "expected a binary operator" {:got tkn :pstate pstate})))))
-
-(defrecord MmMapPair [key val])
+(defrecord JaMapPair [key val])
 ;;; <map-par> ::=  <string>" ":" <exp> 
-(defparse :mmp/map-pair
+(defparse :ptag/map-pair
   [pstate]
   (as-> pstate ?ps
-    (parse :mmp/string ?ps)
+    (parse :ptag/string ?ps)
     (store ?ps :key)
     (eat-token ?ps \:) 
-    (parse :mmp/exp ?ps)
-    (assoc ?ps :result (->MmMapPair
+    (parse :ptag/exp ?ps)
+    (assoc ?ps :result (->JaMapPair
                         (recall ?ps :key)
                         (:result ?ps)))))
 
 ;;; <js-map> ::= "{" <map-pair> [, <map-pair> ]* "}"
-;;; (parse-string :mmp/js-map "{\"foo\" : 1, \"bar\": 2}")
-(defrecord MmJsMap [map-pairs])
-(defparse :mmp/js-map
+;;; (parse-string :ptag/js-map "{\"foo\" : 1, \"bar\": 2}")
+(defrecord JaJsMap [map-pairs])
+(defparse :ptag/js-map
   [pstate]
   (as-> pstate ?ps
-    (parse-list ?ps \{ \} \, :mmp/map-pair)
-    (assoc ?ps :result (->MmJsMap (:result ?ps)))))
+    (parse-list ?ps \{ \} \, :ptag/map-pair)
+    (assoc ?ps :result (->JaJsMap (:result ?ps)))))
 
 ;;;------------ 'atomic' expressions --------------------------------------
 (defn is-bound? [ps tkn]
   (some #(= (:name tkn) %)
         (->> ps :bound-vars (map #(-> % :var-id :name)))))
 
-(defparse :mmp/$id
+(defparse :ptag/id
   [pstate]
   (let [glob? (is-bound? pstate (:tkn pstate))
         tkn (if glob? (assoc (:tkn pstate) :bound? true) (:tkn pstate))]
@@ -827,99 +788,67 @@
 
 ;;; The JSONata range expression is a bit weird; it is not a binary op but a construct with [ and ]. 
 ;;; <range-exp> ::= '[' <exp> '..' <exp> ']'
-(defrecord MmRangeExp [start stop])
-(defparse :mmp/range-exp
+(defrecord JaRangeExp [start stop])
+(defparse :ptag/range-exp
   [ps]
   (as-> ps ?ps
     (eat-token ?ps \[)
-    (parse :mmp/exp ?ps)
+    (parse :ptag/exp ?ps)
     (store ?ps :start)
     (eat-token ?ps :range)
-    (parse :mmp/exp ?ps)
+    (parse :ptag/exp ?ps)
     (store ?ps :stop)
     (eat-token ?ps \])
-    (assoc ?ps :result (->MmRangeExp (recall ?ps :start) (recall ?ps :stop)))))
+    (assoc ?ps :result (->JaRangeExp (recall ?ps :start) (recall ?ps :stop)))))
 
-(defparse :mmp/list
+(defparse :ptag/list
   [pstate]
-  (parse-list pstate \[ \] \, :mmp/exp))
+  (parse-list pstate \[ \] \, :ptag/exp))
 
-(defparse :mmp/string
+(defparse :ptag/string
   [pstate]
   (let [tkn (:tkn pstate)]
     (if (string? tkn)
       (-> pstate (assoc :result tkn) eat-token)
       (throw (ex-info "expected a string literal" {:got tkn :pstate pstate})))))
 
-;;; literal ::= string | number | 'true' | 'false' | regex 
-(defparse :mmp/literal
+;;; literal ::= string | number | 'true' | 'false' | regex | <js-map>
+(defparse :ptag/literal
   [pstate]
   (let [tkn (:tkn pstate)]
     (cond (literal? tkn)
           (-> pstate (assoc :result tkn) eat-token)
-          (= tkn \})  (parse :mmp/js-map)
+          (= tkn \{)  (parse :ptag/js-map)
           :else (throw (ex-info "expected a literal string, number, 'true', 'false' regex or js-map"
                                 {:got tkn :pstate pstate})))))
 
-(defrecord MmElseIf [cond then])
-(defrecord MmIfExp [condition then elseif else])
-;;; <if-exp> ::= "if" <exp> "then" <exp> ("elseif" <exp> "then" <exp>)* "else" <exp> "endif"
-(defparse :mmp/if-exp
-  [ps]
-  (as-> ps ?ps
-    (eat-token ?ps :if)
-    (parse :mmp/exp ?ps)
-    (store ?ps :condition)
-    (eat-token ?ps :then)
-    (parse :mmp/exp ?ps)
-    (assoc-in ?ps [:local 0 :elseifs] [])
-    (store ?ps :then)
-    (if (= :elseif (:tkn ?ps))
-      (loop [x ?ps]
-        (as-> x ?ps1
-          (eat-token ?ps1 :elseif)
-          (parse :mmp/exp ?ps1)       ; cond
-          (store ?ps1 :elseif-cond)
-          (eat-token ?ps1 :then)
-          (parse :mmp/exp ?ps1)       ; then
-          (update-in ?ps1 [:local 0 :elseifs] conj (->MmElseIf (recall ?ps1 :elseif-cond) (:result ?ps1)))
-          (if (= :elseif (:tkn ?ps1)) (recur ?ps1) ?ps1)))
-      ?ps)
-    (eat-token ?ps :else)
-    (parse :mmp/exp ?ps)
-    (assoc ?ps :result (->MmIfExp (recall ?ps :condition)
-                                  (recall ?ps :then)
-                                  (recall ?ps :elseifs)
-                                  (:result ?ps)))
-    (eat-token ?ps :endif)))
-
 ;;; fn-call ::=  <$id> '(' [<exp> ','...]* ')'
-(defrecord MmFnCall [fn-name args])
-(defparse :mmp/fn-call
+(defrecord JaFnCall [fn-name args])
+(defparse :ptag/fn-call
   [ps]
   (as-> ps ?ps
     (if (builtin-fns (:tkn ?ps))
       (-> ?ps (store :fn-name :tkn) eat-token)
-      (-> (parse :mmp/$id ?ps) (store :fn-name)))
+      (-> (parse :ptag/id ?ps) (store :fn-name)))
     (eat-token ?ps \()
     (parse-list-terminated ?ps :term-fn #(= % \)) :sep-fn #(= % \,))
     (store ?ps :args)
     (eat-token ?ps \))
-    (assoc ?ps :result (->MmFnCall (recall ?ps :fn-name) (recall ?ps :args)))))
+    (assoc ?ps :result (->JaFnCall (recall ?ps :fn-name) (recall ?ps :args)))))
 
 ;;; function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }
-;;; ata-fn ::= 'function' '(' <ata-var> [',' <ata-var>]* ')' '{' <exp> '}'
-(defrecord MmAtaFn [vars body])
-(defparse :mmp/ata-fn
+;;; fn-def ::= 'function' '(' <$id> [',' <$id>]* ')' '{' <exp> '}'
+(defrecord JaAtaFn [vars body])
+(defparse :ptag/fn-def
   [ps]
   (as-> ps ?ps
     (eat-token ?ps :function)
     (eat-token ?ps \()
-    (parse-list-terminated ?ps :term-fn #{\)} :sep-fn #{\,} :parse-tag :mmp/field)
+    (parse-list-terminated ?ps :term-fn #{\)} :sep-fn #{\,} :parse-tag :ptag/field)
     (store ?ps :vars)
     (eat-token ?ps \))
     (eat-token ?ps \{)
-    (parse :mmp/exp ?ps)
+    (parse :ptag/exp ?ps)
     (store ?ps :body)
     (eat-token ?ps \})
-    (assoc ?ps :result (->MmAtaFn (recall ?ps :vars) (recall ?ps :body)))))
+    (assoc ?ps :result (->JaAtaFn (recall ?ps :vars) (recall ?ps :body)))))
