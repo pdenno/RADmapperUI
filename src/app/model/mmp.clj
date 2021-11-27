@@ -23,13 +23,12 @@
 ;;; $id in the grammar is an identifier that starts with a '$'. For example, $sum, or $my-var.
 
 ;;; ToDo:
-;;;   0) Need bi/*, bi/+ etc. with 1 and 2 args. 
-;;;   1) All JaId are JaVar (or something like that). 
+;;;   1) Since you can use either sets or maps as functions, why not translate to the bi/ symbol?
 ;;;   2) Simplify JaId. We don't care about bound? ??? Or is there useful checking to be done there?
+;;;   3) Perhaps maintaining record types for JaId and JaField was a waste of time?
 
 (def ^:dynamic *debugging?* false)
 (def diag (atom nil))
-(def small (slurp "./data/map-examples/medium-ata.mmap"))
 
 ;;; ============ Tokenizer ===============================================================
 ;;; POD All this lexer stuff could be integrated with the :builtin stuff of the parser!
@@ -37,34 +36,45 @@
   #{"alias" "and" "else" "elseif" "endif" "false" "for" "function" "if" "in" "int" "library" "list" "metadata"
     "of" "or" "return" "source" "string" "target" "then" "transform" "true" "where"})
 
+(defn straight-to-bi [m]
+  (reduce (fn [res s]
+            (assoc res s (symbol "bi" (cond (char? s) (str s)
+                                            (keyword? s) (name s)
+                                            :else s)))) {} m))
+
 ;;; http://docs.jsonata.org/string-functions
-(def string-fns   #{"$string" "$length" "$substring" "$substringBefore" "$substringAfter" "$uppercase"
-                       "$lowercase" "$trim" "$pad" "$contains" "$split" "$join" "$match" "$replace"
-                       "$eval" "$base64encode" "$base64decode" "$encodeUrlComponent" "$encodeUrl" "$decodeUrlComponent"
-                       "$decodeUrl"})
-(def numeric-fns  #{"$number" "$abs" "$floor" "$ceil" "$round" "$power" "$sqrt" "$random" "$formatNumber"
-                       "$formatBase" "$formatInteger" "$parseInteger"})
-(def agg-fns      #{"$sum" "$max" "$min" "$average"})
-(def boolean-fns  #{"$boolean" "$not" "$exists"})
-(def array-fns    #{"$count" "$append" "$sort" "$reverse" "$shuffle" "$distinct" "$zip"})
-(def object-fns   #{"$keys" "$lookup" "$spread" "$merge" "$sift" "$each" "$error" "$assert" "$type"})
-(def datetime-fns #{"$now" "$millis" "$fromMillis" "$toMillis"})
-(def higher-fns   #{"$map" "$filter" "$single" "$reduce" "$sift"})
-(def extended-fns #{"$readFile" "$readSpreadsheet"})
+(def string-fns
+  '{"$trim" bi/$trim, "$uppercase" bi/$uppercase, "$length" bi/$length, "$substringAfter" bi/$substringAfter,  "$substring" bi/$substring,
+    "$base64encode" bi/$base64encode, "$encodeUrl" bi/$encodeUrl, "$eval" bi/$eval, "$string" bi/$string, "$encodeUrlComponent" bi/$encodeUrlComponent,
+    "$contains" bi/$contains, "$match" bi/$match, "$join" bi/$join, "$substringBefore" bi/$substringBefore, "$base64decode" bi/$base64decode,
+    "$split" bi/$split, "$pad" bi/$pad, "$replace" bi/$replace, "$lowercase" bi/$lowercase, "$decodeUrl" bi/$decodeUrl,
+    "$decodeUrlComponent" bi/$decodeUrlComponent})
 
-(def builtin-fns (sets/union numeric-fns agg-fns boolean-fns array-fns string-fns
-                                object-fns datetime-fns higher-fns extended-fns))
-(def keywords (sets/union keywords-basic builtin-fns))
+(def numeric-fns
+  '{"$sqrt" bi/$sqrt, "$abs" bi/$abs, "$floor" bi/$floor, "$parseInteger" bi/$parseInteger, "$number" bi/$number, "$formatInteger" bi/$formatInteger,
+    "$round" bi/$round, "$formatBase" bi/$formatBase, "$formatNumber" bi/$formatNumber, "$ceil" bi/$ceil, "$random" bi/$random, "$power" bi/$power})
 
+(def agg-fns      '{"$average" bi/$average, "$max" bi/$max, "$min" bi/$min, "$sum" bi/$sum})
+(def boolean-fns  '{"$boolean" bi/$boolean, "$exists" bi/$exists, "$not" bi/$not})
+(def array-fns    '{"$append" bi/$append, "$count" bi/$count, "$distinct" bi/$distinct, "$reverse" bi/$reverse,
+                    "$shuffle" bi/$shuffle, "$sort" bi/$sort, "$zip" bi/$zip})
+(def object-fns   '{"$type" bi/$type, "$lookup" bi/$lookup, "$merge" bi/$merge, "$assert" bi/$assert, "$sift" bi/$sift, "$error" bi/$error,
+                   "$each" bi/$each, "$keys" bi/$keys, "$spread" bi/$spread})
+(def datetime-fns '{"$fromMillis" bi/$fromMillis, "$millis" bi/$millis, "$now" bi/$now, "$toMillis" bi/$toMillis})
+(def higher-fns   '{"$filter" bi/$filter, "$map" bi/$map, "$reduce" bi/$reduce, "$sift" bi/$sift, "$single" bi/$single})
+(def extended-fns '{"$readFile" bi/$readFile, "$readSpreadsheet" bi/$readSpreadsheet})
+
+(def builtin-fns (merge numeric-fns agg-fns boolean-fns array-fns string-fns object-fns datetime-fns higher-fns extended-fns))
+(def keywords (sets/union keywords-basic (-> builtin-fns vals set))) ; POD necessary? Why not just let it be = keywords-basic?
 (def builtin-type #{:int :string})
 
-(def numeric-operators #{\+, \-, \*, \/, \%,  :range})
-(def comparison-operators #{\=, \<, \>, :!=, :>= :<= "in"})
-(def boolean-operators #{:and :or})
-(def string-operators #{\&})
-(def path-operator #{\.})
-(def binary-operator? (sets/union numeric-operators comparison-operators boolean-operators string-operators path-operator))
-;;; POD see also http://docs.jsonata.org/other-operators; I'm not doing everything yet, just the binary ones.
+(def numeric-operators '{\% bi/%, \* bi/*, \+ bi/+, \- bi/-, \/ bi//, :range bi/range})
+(def comparison-operators '{:<= <=, :>= >=, :!= not=, \< <, \= =, \> >, "in" bi/in})
+(def boolean-operators '{:and and :or or})
+(def string-operators '{\& bi/&})
+(def path-operator '{\. bi/access})
+;;; POD Re: binary-operator? see also http://docs.jsonata.org/other-operators; I'm not doing everything yet.
+(def binary-operator? (merge numeric-operators comparison-operators boolean-operators string-operators path-operator))
 
 (def ^:private syntactic ; chars that are valid tokens in themselves. 
   #{\[, \], \(, \), \{, \}, \=, \,, \., \:, \;, \*, \+, \/, \-, \<, \>, \%, \&, \\, \?})
@@ -207,6 +217,7 @@
   "Return true if token matches test, which is a string, character, fn or regex."
   [test tkn]
   (cond (= test tkn) true
+        (map? test) (test tkn)
         (set? test) (test tkn)
         (fn? test) (test tkn)
         (instance? java.util.regex.Pattern test) (re-matches test tkn)
@@ -298,12 +309,11 @@
 
 ;;; Abbreviated for simple forms such as builtins. 
 (defmacro defparse-auto [tag test]
-  (let [pstate# nil]
-    `(defparse ~tag
-       [pstate#]
-       (-> pstate#
-           (assoc :result (:tkn pstate#))
-           (eat-token pstate# ~test)))))
+  `(defparse ~tag
+     [pstate#]
+     (-> pstate#
+         (assoc :result (:tkn pstate#))
+         (eat-token pstate# ~test))))
 
 ;;; This is an abstraction to protect :result while something else is swapped in.
 ;;; The 'from' is what key of ps to take from (defaults to :result). 
@@ -448,16 +458,12 @@
 (defparse-auto :ptag/builtin-un-op builtin-un-op)
 
 ;;; <builtin-op> ::= <builtin-bin-op> | <builtin-un-op>
-(def builtin-op
-  (sets/union builtin-bin-op
-              builtin-un-op))
+(def builtin-op (sets/union builtin-bin-op builtin-un-op))
 (defparse-auto :ptag/builtin-op builtin-op)
-
 (defparse-auto :ptag/builtin-fn builtin-fns)
 
 (defn id?    [x] (instance? JaId x))
 (defn field? [x] (instance? JaField x))
-(defn ident? [x] (or (id? x) (field? x))) ; POD useful?
 
 ;;;======================================================================================
 ;;;=============================== Message Mapper Grammar ===============================
@@ -589,7 +595,7 @@
     (assoc ?ps :result (->JaMetadata (:result ?ps)))))
 
 (defrecord JaVarType [type-name])
-(defparse :ptag/type ; POD Needs work
+(defparse :ptag/type ; POD Needs work. Is there even such a thing as a type decl in JSONata?
   [pstate]
   (as-> pstate ?ps
       (assoc ?ps :result (->JaVarType (:tkn ?ps)))
@@ -611,24 +617,35 @@
       (#{:true :false} tkn)
       (= java.util.regex.Pattern (type tkn))))
 
-(defmacro cont-mac
+(defmacro continue-mac
   "Abbreviation of tedious code."
-  [var tags]
+  [var tags & {:keys [suppress-bin-op?]}]
   `(or ~@(map (fn [tag]
                 `(try (let [ps-done# (parse ~tag ~var)
                             tkn# (:tkn ps-done#)]
-                        (when (binary-operator? tkn#) {:operand-tag ~tag}))
+                        (if ~suppress-bin-op? ; No expand-time or confused by tkn#
+                          {:operand-tag ~tag}
+                          (when (binary-operator? tkn#) {:operand-tag ~tag})))
                       (catch Exception _e# nil)))
               tags)))
 
 (defn operand-exp?
   "Return one of [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited] if the front
-   of the token stack is something that could be continued as a binary expression, followed by a binary operator.
+   of the token stack is something that could be continued as a binary expression followed by a binary operator.
    This is called by the <exp> grammar rule, so you can't use it to anticipate something that starts with an
-   expression such as <exp> ? <exp> : <exp>. That would result in a non-consuming loop."
+   expression such as '<exp> ? <exp> : <exp>'. That would result in a non-consuming loop."
   [ps]
   (binding [*debugging?* false] ; I don't think we need to see this!
-    (cont-mac ps [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited])))
+    (continue-mac ps [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited :ptag/unary-op-exp])))
+
+(defn operand-exp-no-operator?
+  "Return one of [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited] if the front
+   of the token stack is something that could be continued as a binary expression followed by a binary operator.
+   This is called by the <exp> grammar rule, so you can't use it to anticipate something that starts with an
+   expression such as '<exp> ? <exp> : <exp>'. That would result in a non-consuming loop."
+  [ps]
+  (binding [*debugging?* false] ; I don't think we need to see this!
+    (continue-mac ps [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited :ptag/unary-op-exp] :suppress-bin-op? true)))
 
 (defparse :ptag/field
   [ps]
@@ -642,45 +659,43 @@
     (assoc ?ps :result (:tkn ?ps))
     (eat-token ?ps id?)))
 
-;;; <exp>           ::= (<builtin-un-op> <exp> | <binary-exp> | <delimited-exp> | <fn-call> | <literal> | <field> | <$id>) ('?' <conditional-tail>)?
-;;; <binary-exp>    ::= "<operand-exp>" <binary-op> <exp> 
-;;; <predicate>     ::= <exp>
-;;; <literal>       ::= <atomic-literal> | <js-map>
+;;; <exp> ::=  <binary-exp> | (<builtin-un-op> <exp>) | <delimited-exp> | <fn-call> | <literal> | <field> | <$id>) ('?' <conditional-tail>)?
 (defparse :ptag/exp
   [ps & {:keys [suppress-tail?]}]
   (let [tkn   (:tkn ps)
         tkn2  (look ps 1)
         {:keys [operand-tag] :as binary-success?} (operand-exp? ps)
-        base-ps (cond (builtin-un-op tkn) (parse :ptag/unary-op-exp ps),            ; <unary-op-exp>
-                      binary-success?                                              ; <binary-exp> 
+        base-ps (cond binary-success?                                             ; <binary-exp>
                       (parse :ptag/binary-exp ps :operand-tag operand-tag),
-                      (#{\( \[} tkn) (parse :ptag/delimited-exp ps),                ; <delimited-exp>
+                      (builtin-un-op tkn) (parse :ptag/unary-op-exp ps),          ; <unary-op-exp>
+                      (#{\( \[} tkn) (parse :ptag/delimited-exp ps),              ; <delimited-exp>
                       (= tkn :function) (parse :ptag/fn-def ps),
-                      (and (or (builtin-fns tkn) (id? tkn)) (= \( tkn2))           ; <fn-call>
+                      (and (or (builtin-fns tkn) (id? tkn)) (= \( tkn2))          ; <fn-call>
                       (parse :ptag/fn-call ps),
-                      (or (literal? tkn) (= \{ tkn)) (parse :ptag/literal ps),      ; <literal> (includes JS maps)
-                      (or (id? tkn) (field? tkn))                                  ; <field> or <$id>
+                      (or (literal? tkn) (= \{ tkn)) (parse :ptag/literal ps),    ; <literal> (includes JS maps)
+                      (or (id? tkn) (field? tkn))                                 ; <field> or <$id>
                       (as-> ps ?ps
                         (assoc ?ps :result tkn)
                         (eat-token ?ps)),
                       :else
-                      (throw (ex-info "expected an unary-op, (, 'if', fn-call, literal, $id, or path element"
+                      (throw (ex-info "Expected a unary-op, (, {, [, fn-call, literal, $id, or path element."
                                       {:got tkn :pstate ps})))]
     (if (and (= \? (:tkn base-ps)) (not suppress-tail?))
       (parse :ptag/conditional-tail base-ps :predicate (:result base-ps))
       base-ps)))
 
-;;; <binary-exp>    ::= "<operand-exp>" <binary-op> <exp> 
+;;; <binary-exp>    ::= <operand-exp> <binary-op> <exp>
+;;; <operand-exp>   ::= <field> | <id> | literal | <fn-call> | <delimited> | <unary-op-exp>
 (defrecord JaBinOpExp [exp1 bin-op exp2])
 (defparse :ptag/binary-exp
   [ps & {:keys [operand-tag]}]
   (as-> ps ?ps
     (parse operand-tag ?ps) ; Parametric tag!
-    (store ?ps :operand1)
+    (store ?ps :exp1)
     (store ?ps :op :tkn)
     (eat-token ?ps binary-operator?)
-    (parse :ptag/exp ?ps :suppress-tail? true) ; Suppress-tail? so that the caller can consume it. 
-    (assoc ?ps :result (->JaBinOpExp (recall ?ps :operand1) (recall ?ps :op) (:result ?ps)))))
+    (parse :ptag/exp ?ps :suppress-tail? true) ; Suppress-tail? so that the caller can consume \? etc.
+    (assoc ?ps :result (->JaBinOpExp (recall ?ps :exp1) (recall ?ps :op) (:result ?ps)))))
 
 (defrecord JaConditionalExp [predicate exp1 exp2])
 ;;; <conditional-tail> ::= '?'  <exp> ':' <exp>
@@ -699,25 +714,28 @@
 (defrecord JaUniOpExp [uni-op exp])
 (defparse :ptag/unary-op-exp
   [ps]
-  (as-> ps ?ps
-    (store ?ps :op :tkn)
-    (eat-token ?ps)
-    (parse :ptag/exp ?ps)
-    (assoc ?ps :result (->JaUniOpExp (recall ?ps :op) (:result ?ps)))))
+    (as-> ps ?ps
+      (store ?ps :op :tkn)
+      (eat-token ?ps builtin-un-op)
+      (let [{:keys [operand-tag]} (operand-exp-no-operator? ?ps)]
+        (as-> ?ps ?ps1
+        (parse operand-tag ?ps1)
+        (assoc ?ps1 :result (->JaUniOpExp (recall ?ps1 :op) (:result ?ps1)))))))
 
-(defrecord JaMapExp [exp])
-(defrecord JaFilterExp [exp])
+(def open-close {\( \), \[ \], \{ \}})
+(defrecord JaMapExp [exp])    ; JaMapExp and JaFilterExp should probably be renamed (using |) to reflect the other uses of \( and \[. 
+(defrecord JaFilter|RangeExp [exp]) ; I think there is another used (other than a JSON map literal) for \{ too!
 (defparse :ptag/delimited-exp
   [ps]
   (let [delim (:tkn ps)]
     (as-> ps ?ps
-      (eat-token ?ps #{\( \[})
+      (eat-token ?ps open-close)
       (parse :ptag/exp ?ps)
       (store ?ps :exp)
-      (eat-token ?ps (if (= \( delim) \) \]))
-      (assoc ?ps :result (if (=  \( delim)
+      (eat-token ?ps (open-close delim))
+      (assoc ?ps :result (if (=  \( delim) ; <================================================= Do \{ here too?!?
                            (->JaMapExp (recall ?ps :exp))
-                           (->JaFilterExp (recall ?ps :exp)))))))
+                           (->JaFilter|RangeExp (recall ?ps :exp)))))))
 
 (defparse :ptag/primary-or-range
   [ps]
@@ -812,7 +830,7 @@
       (-> pstate (assoc :result tkn) eat-token)
       (throw (ex-info "expected a string literal" {:got tkn :pstate pstate})))))
 
-;;; literal ::= string | number | 'true' | 'false' | regex | <js-map>
+;;; <literal> ::= string | number | 'true' | 'false' | regex | <js-map>
 (defparse :ptag/literal
   [pstate]
   (let [tkn (:tkn pstate)]
