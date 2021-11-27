@@ -23,7 +23,7 @@
 ;;; $id in the grammar is an identifier that starts with a '$'. For example, $sum, or $my-var.
 
 ;;; ToDo:
-;;;   1) Since you can use either sets or maps as functions, why not translate to the bi/ symbol?
+;;;   1) Tokenize single-quoted strings.
 ;;;   2) Simplify JaId. We don't care about bound? ??? Or is there useful checking to be done there?
 ;;;   3) Perhaps maintaining record types for JaId and JaField was a waste of time?
 
@@ -68,7 +68,7 @@
 (def keywords (sets/union keywords-basic (-> builtin-fns vals set))) ; POD necessary? Why not just let it be = keywords-basic?
 (def builtin-type #{:int :string})
 
-(def numeric-operators '{\% bi/%, \* bi/*, \+ bi/+, \- bi/-, \/ bi//, :range bi/range})
+(def numeric-operators '{\% bi/%, \* bi/*, \+ bi/+, \- bi/-, \/ bi//}) ; :range is not one of these.
 (def comparison-operators '{:<= <=, :>= >=, :!= not=, \< <, \= =, \> >, "in" bi/in})
 (def boolean-operators '{:and and :or or})
 (def string-operators '{\& bi/&})
@@ -80,7 +80,7 @@
   #{\[, \], \(, \), \{, \}, \=, \,, \., \:, \;, \*, \+, \/, \-, \<, \>, \%, \&, \\, \?})
 
 (def ^:private long-syntactic ; chars that COULD start a multi-character syntactic elements. 
-  #{\<, \>, \=, \., \:, \/}) ; Don't put eol-comment (//) here. \/ is for regex vs divide.
+  #{\<, \>, \=, \., \:, \/, \'}) ; Don't put eol-comment (//) here. \/ is for regex vs divide.
 
 (defrecord JaId [id-name bound? _type])
 (defrecord JaField [field-name _type])
@@ -119,7 +119,22 @@
               (->> (subvec tkns (if (< len 4) 0 (- len 4))) (map :tkn)))
       (regex-from-string st)
       {:raw "/" :tkn \/})))
-                   
+
+(defn single-quoted-string
+  [s]
+  (loop [chars (rest s)
+         raw "'"
+         res ""]
+    (cond (empty? chars) (throw (ex-info "unbalanced single-quoted string:" {:input s}))
+          (= \' (first chars)) {:raw (str raw \') :tkn res}
+          (and (= \\ (first chars)) (= \' (second chars)))
+          (recur (-> chars rest rest)
+                 (str raw "\\'")
+                 (str res "'"))
+          :else (recur (rest chars)
+                       (str raw (first chars))
+                       (str res (first chars))))))
+          
 ;;; POD multi-line comment (e.g. /* ... */ would go in here, sort of. 
 (defn read-long-syntactic [st ws tkns]
   (let [len (count st)
@@ -127,6 +142,7 @@
         c1  (and (> len 1) (nth st 1))]
     (when-let [result (cond (and (= c0 \/) (= c1 \/)) {:raw "//" :tkn :eol-comment}
                             (= c0 \/) (regex-or-divide st tkns)
+                            (= c0 \') (single-quoted-string st)
                             (and (= c0 \<) (= c1 \=)) {:raw "<=" :tkn :<=}
                             (and (= c0 \>) (= c1 \=)) {:raw ">=" :tkn :>=}
                             (and (= c0 \=) (= c1 \=)) {:raw "==" :tkn :==}
@@ -625,7 +641,7 @@
                             tkn# (:tkn ps-done#)]
                         (if ~suppress-bin-op? ; No expand-time or confused by tkn#
                           {:operand-tag ~tag}
-                          (when (binary-operator? tkn#) {:operand-tag ~tag})))
+                          (when (or (binary-operator? tkn#) (= tkn# \[)) {:operand-tag ~tag :next-tkn tkn#})))
                       (catch Exception _e# nil)))
               tags)))
 
@@ -659,16 +675,19 @@
     (assoc ?ps :result (:tkn ?ps))
     (eat-token ?ps id?)))
 
-;;; <exp> ::=  <binary-exp> | (<builtin-un-op> <exp>) | <delimited-exp> | <fn-call> | <literal> | <field> | <$id>) ('?' <conditional-tail>)?
+;;; <exp> ::=  <binary-exp> | (<builtin-un-op> <exp>) | <paren-delimited-exp> | <square-delimited-exp> | <fn-call> | <literal> | <field> | <$id>) ('?' <conditional-tail>)?
 (defparse :ptag/exp
   [ps & {:keys [suppress-tail?]}]
   (let [tkn   (:tkn ps)
         tkn2  (look ps 1)
-        {:keys [operand-tag] :as binary-success?} (operand-exp? ps)
-        base-ps (cond binary-success?                                             ; <binary-exp>
+        {:keys [operand-tag next-tkn] :as binary-success?} (operand-exp? ps)
+        base-ps (cond (and binary-success? (= next-tkn \[))                       ; <filter-exp> 
+                      (parse :ptag/filter-exp ps :operand-tag operand-tag),       
+                      binary-success?                                             ; <binary-exp>
                       (parse :ptag/binary-exp ps :operand-tag operand-tag),
                       (builtin-un-op tkn) (parse :ptag/unary-op-exp ps),          ; <unary-op-exp>
-                      (#{\( \[} tkn) (parse :ptag/delimited-exp ps),              ; <delimited-exp>
+                      (= tkn \() (parse :ptag/paren-delimited-exp ps),            ; <paren-delimited-exp>
+                      (= tkn \[) (parse :ptag/square-delimited-exp ps),           ; <square-delimited-exp>
                       (= tkn :function) (parse :ptag/fn-def ps),
                       (and (or (builtin-fns tkn) (id? tkn)) (= \( tkn2))          ; <fn-call>
                       (parse :ptag/fn-call ps),
@@ -684,7 +703,7 @@
       (parse :ptag/conditional-tail base-ps :predicate (:result base-ps))
       base-ps)))
 
-;;; <binary-exp>    ::= <operand-exp> <binary-op> <exp>
+;;; <binary-exp>    ::= <operand-exp> <binary-op> <exp> ) 
 ;;; <operand-exp>   ::= <field> | <id> | literal | <fn-call> | <delimited> | <unary-op-exp>
 (defrecord JaBinOpExp [exp1 bin-op exp2])
 (defparse :ptag/binary-exp
@@ -696,6 +715,18 @@
     (eat-token ?ps binary-operator?)
     (parse :ptag/exp ?ps :suppress-tail? true) ; Suppress-tail? so that the caller can consume \? etc.
     (assoc ?ps :result (->JaBinOpExp (recall ?ps :exp1) (recall ?ps :op) (:result ?ps)))))
+
+;;; <filter-exp> ::=  <operand-exp> '[' <exp> ']'
+(defrecord JaFilterExp [operand exp-or-index])
+(defparse :ptag/filter-exp
+  [ps & {:keys [operand-tag]}]
+  (as-> ps ?ps
+    (parse operand-tag ?ps) ; Parametric tag!
+    (store ?ps :operand)
+    (eat-token ?ps \[)
+    (parse :ptag/exp ?ps)
+    (eat-token ?ps \])
+    (assoc ?ps :result (->JaFilterExp (recall ?ps :operand) (:result ?ps)))))
 
 (defrecord JaConditionalExp [predicate exp1 exp2])
 ;;; <conditional-tail> ::= '?'  <exp> ':' <exp>
@@ -721,37 +752,6 @@
         (as-> ?ps ?ps1
         (parse operand-tag ?ps1)
         (assoc ?ps1 :result (->JaUniOpExp (recall ?ps1 :op) (:result ?ps1)))))))
-
-(def open-close {\( \), \[ \], \{ \}})
-(defrecord JaMapExp [exp])    ; JaMapExp and JaFilterExp should probably be renamed (using |) to reflect the other uses of \( and \[. 
-(defrecord JaFilter|RangeExp [exp]) ; I think there is another used (other than a JSON map literal) for \{ too!
-(defparse :ptag/delimited-exp
-  [ps]
-  (let [delim (:tkn ps)]
-    (as-> ps ?ps
-      (eat-token ?ps open-close)
-      (parse :ptag/exp ?ps)
-      (store ?ps :exp)
-      (eat-token ?ps (open-close delim))
-      (assoc ?ps :result (if (=  \( delim) ; <================================================= Do \{ here too?!?
-                           (->JaMapExp (recall ?ps :exp))
-                           (->JaFilter|RangeExp (recall ?ps :exp)))))))
-
-(defparse :ptag/primary-or-range
-  [ps]
-  (let [tkn (:tkn ps)
-        tvec (token-vec ps)
-        close-pos (when (= (first tvec) \[) (find-balanced-pos tvec \]))
-        range-pos      (when close-pos (find-token tvec :range :stop-pos close-pos))]
-    (cond (= \( tkn)                                   ; ( <exp> )
-          (as-> ps ?ps
-            (eat-token ?ps)
-            (parse :ptag/exp ?ps)
-            (eat-token ?ps \))
-            (assoc-in ?ps [:result :primary?] true))
-          (and (= tkn \[)  close-pos range-pos (< range-pos close-pos))
-          (parse :ptag/range-exp ps),                   ; <range-exp>
-          (= tkn \[)  (parse :ptag/list ps))))
 
 
 (defrecord JaArrayAccess [exprs])
@@ -791,18 +791,22 @@
     (parse-list ?ps \{ \} \, :ptag/map-pair)
     (assoc ?ps :result (->JaJsMap (:result ?ps)))))
 
-;;;------------ 'atomic' expressions --------------------------------------
-(defn is-bound? [ps tkn]
-  (some #(= (:name tkn) %)
-        (->> ps :bound-vars (map #(-> % :var-id :name)))))
 
-(defparse :ptag/id
-  [pstate]
-  (let [glob? (is-bound? pstate (:tkn pstate))
-        tkn (if glob? (assoc (:tkn pstate) :bound? true) (:tkn pstate))]
-    (if (id? tkn)
-      (-> pstate (assoc :result tkn) eat-token)
-      (throw (ex-info "expected an $id" {:got tkn :pstate pstate})))))
+(def open-close {\( \), \[ \], \{ \}})
+(defrecord JaMapExp [exp])    ; JaMapExp and JaFilterExp should probably be renamed (using |) to reflect the other uses of \( and \[. 
+(defrecord JaArrayOrFilterExp [exp]) ; I think there is another used (other than a JSON map literal) for \{ too!
+;;; <square-delimited-exp> ::==  <range-exp> | <array>
+;;; Note that some arrays (one element and doesn't evaluate to a number) are actually filter expressions.
+(defparse :ptag/square-delimited-exp
+  [ps]
+  (let [tvec (token-vec ps)
+        close-pos (when (= (first tvec) \[) (find-balanced-pos tvec \]))
+        range-pos (when close-pos (find-token tvec :range :stop-pos close-pos))]
+    (if (and close-pos range-pos (< range-pos close-pos))
+      (parse :ptag/range-exp ps), ; <range-exp>
+      (as-> ps ?ps
+          (parse-list ?ps \[ \] \, :ptag/exp)
+          (assoc ?ps :result (->JaArrayOrFilterExp (:result ?ps)))))))
 
 ;;; The JSONata range expression is a bit weird; it is not a binary op but a construct with [ and ]. 
 ;;; <range-exp> ::= '[' <exp> '..' <exp> ']'
@@ -819,9 +823,19 @@
     (eat-token ?ps \])
     (assoc ?ps :result (->JaRangeExp (recall ?ps :start) (recall ?ps :stop)))))
 
-(defparse :ptag/list
+  ;;;------------ 'atomic' expressions --------------------------------------
+(defn is-bound? [ps tkn]
+  (some #(= (:name tkn) %)
+        (->> ps :bound-vars (map #(-> % :var-id :name)))))
+
+(defparse :ptag/id
   [pstate]
-  (parse-list pstate \[ \] \, :ptag/exp))
+  (let [glob? (is-bound? pstate (:tkn pstate))
+        tkn (if glob? (assoc (:tkn pstate) :bound? true) (:tkn pstate))]
+    (if (id? tkn)
+      (-> pstate (assoc :result tkn) eat-token)
+      (throw (ex-info "expected an $id" {:got tkn :pstate pstate})))))
+
 
 (defparse :ptag/string
   [pstate]

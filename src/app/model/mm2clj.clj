@@ -126,7 +126,7 @@
   `(assoc ~(:key m) ~(rewrite (:val m)))) ; POD maybe don't want keys to be keywords!
 
 (defrewrite :JaField [m] `(~'bi/access ~(:field-name m)))
-(defrewrite :JaId    [m] (:id-name m)) ; POD Temporary? 
+(defrewrite :JaId    [m] (-> m :id-name symbol)) ; POD Temporary? 
 #_(defrewrite :JaId [m]
   (if (or (:bound? m) (= \$ (get (:name m) 0))) ; POD drop the :bound? part???
     (-> m :name symbol)
@@ -135,11 +135,16 @@
 (defrewrite :JaBinOpExp [m]
   (-> m reduce-bin-ops flatten-bvec rewrite))
 
+(defrewrite :JaFilterExp [m]
+  `(~'bi/filter-aref
+    ~(-> m :operand rewrite)
+    ~(-> m :exp-or-index rewrite)))
+
 (defrewrite :BVEC [m]
   (-> m :bvec rewrite-bvec-to-sexp rewrite))
 
 (defrewrite :JaPrimaryFn [m] ; POD might be used later.
-  `(bi/primary-fn ~(-> m :exp rewrite)))
+  `(~'bi/primary-fn ~(-> m :exp rewrite)))
 
 (defrewrite :JaFnCall [m]
   (let [fname (-> m :fn-name :id-name)

@@ -2,11 +2,16 @@
   "Test parsing"
   (:require
    [app.model.mmp :as mmp]
-   [clojure.test       :refer  [deftest is testing]]))
+   [clojure.test :refer  [deftest is testing]]))
 
-(defn m-pstate [str]
-  (->> str mmp/tokenize mmp/make-pstate))
+(deftest tokenizer
+  (testing "various tokenizer challenges."
+    (is (= [{:tkn "This is a string.", :line 1, :col 1} {:tkn :eof, :line 1, :col 20}]
+           (mmp/tokenize "'This is a string.'")))
+    (is (= [{:tkn "hello's world", :line 1, :col 1} {:tkn :eof, :line 1, :col 17}]
+           (mmp/tokenize "'hello\\'s world'")))))
 
 (deftest continuable
-  (testing "Whether mmp/continuable works as expected"
-    (is (= :fn-call (-> "$sum(1)." mmp/tokenize mmp/make-pstate  mmp/continuable?)))))
+  (testing "whether mmp/continuable works as expected."
+    (is (= {:next-tkn \., :operand-tag :ptag/fn-call}
+           (-> "$sum(1)." mmp/tokenize mmp/make-pstate mmp/operand-exp?)))))

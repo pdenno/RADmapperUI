@@ -9,7 +9,8 @@
    [app.model.util               :as util]
    [app.model.mmp                :as mmp] ; POD for use of JaField and JaId (NYI). 
    [clojure.string               :as str]
-   [dk.ative.docjure.spreadsheet :as ss]))
+   [dk.ative.docjure.spreadsheet :as ss]
+   [taoensso.timbre :as log]))
 
 (defn jsonata-flatten
   "See http://docs.jsonata.org/processing section 'Sequences'"
@@ -292,8 +293,14 @@
     `(mapv (fn [~param] ~(rewrite-for-primary-fn body param))
            (ensure-vec ~arg-form))))
 
-(defn aref
-  "Do array reference or predicate application (filtering) on the arguments following JSONata rules:
+(defn strcat
+  "The JSONata & operator."
+  [& objs]
+  (apply str objs))
+
+;;; POD I don't think this is a candidate for defn*. [<exp>] returns the value of <exp> (which in JSONata is same as a singleton array).
+(defn filter-aref
+  "Does array reference or predicate application (filtering) on the arguments following JSONata rules:
     (1) If the expression in square brackets is non-numeric, or is an expression that doesn't evaluate to a number,
         then it is treated as a predicate.
     (2) Negative indexes count from the end of the array, for example, arr[-1] will select the last value, arr[-2] the second to last, etc.
@@ -301,12 +308,20 @@
     (3) If no index is specified for an array (i.e. no square brackets after the field reference), then the whole array is selected.
         If the array contains objects, and the location path selects fields within these objects, then each object within the array
         will be queried for selection."
-  [obj index-or-pred])
-
-(defn strcat
-  "The JSONata & operator."
-  [& objs]
-  (apply str objs))
+  [obj pred|num]
+  (if (vector? obj)
+    (let [len (-> obj count dec)]
+      (if (number? pred|num)
+        ;; Array behavior
+        (if (or (and (pos? pred|num) (> pred|num len))
+                (and (neg? pred|num) (> (Math/abs pred|num) (inc len))))
+          (throw (ex-info "Array bounds exceeded:" {:index pred|num})) 
+          (if (neg? pred|num)
+            (let [ix (clojure.core/+ len pred|num 2)] (first (subvec obj (dec ix) ix)))
+            (nth obj pred|num)))
+        ;; Filter behavior
+        (filter pred|num obj)))
+    (throw (ex-info "An array is required for indexing/filtering" {}))))
 
 ;;;=================== Extended (not part of JSONata) functions ================================
 ;;; POD Currently assumes XML.
