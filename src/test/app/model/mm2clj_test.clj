@@ -38,14 +38,20 @@
 ;;; (not= #"abc" #"abc") so don't bother testing things containing regular expressions.
 (deftest expression-rewrites
   (testing "Some expressions translation to clj"
-    (is (= '(bi/+ 1 2)                                   (m2c/rewrite* :ptag/exp "1 + 2"  :rewrite? true)))
-    (is (= '(clojure.core/range 1 (clojure.core/inc 5))  (m2c/rewrite* :ptag/exp "[1..5]" :rewrite? true)))
-    (is (= '(bi/filter-aref $A 1)                        (m2c/rewrite* :ptag/exp "$A[1]"  :rewrite? true)))
-    (is (= '(bi/$sum (bi/access $v "field"))             (m2c/rewrite* :ptag/exp "$sum($v.field)" :rewrite? true)))
+    (is (= '(bi/+ 1 2)                                          (m2c/rewrite* :ptag/exp "1 + 2"  :rewrite? true)))
+    (is (= '(clojure.core/range 1 (clojure.core/inc 5))         (m2c/rewrite* :ptag/exp "[1..5]" :rewrite? true)))
+    (is (= '(bi/filter-aref $A 1)                               (m2c/rewrite* :ptag/exp "$A[1]"  :rewrite? true)))
+    (is (= '(bi/$sum (bi/access $v "field"))                    (m2c/rewrite* :ptag/exp "$sum($v.field)" :rewrite? true)))
+    (is (= '(bi/$sum (bi/access (bi/access "a") "b"))           (m2c/rewrite* :ptag/exp "$sum(a.b)" :rewrite? true)))
+    (is (= '(bi/+ (bi/access (bi/access (bi/access (bi/access "a") "b") "c") "d") (bi/access (bi/access "e") "f"))
+           (m2c/rewrite* :ptag/exp "a.b.c.d + e.f" :rewrite? true :debug? true)))
     (is (= '(bi/+ (bi/access "a") (bi/* (bi/access "b") ($f (bi/+ (bi/access "c") (bi/access "d")))))
            (m2c/rewrite* :ptag/exp "a + b * $f(c + d)" :rewrite? true)))
-    (is (= '(bi/primary-fn (bi/access (bi/access (bi/access $ORDERS "Account") "Order") "Product") (* "Price" "Quantity"))
-           (m2c/rewrite* :ptag/exp "$ORDERS.Account.Order.Product.(Price * Quantity)" :rewrite? true)))
+    (is (= (m2c/rewrite* :ptag/exp "$var.a + b.c.(P * Q)" :rewrite? true)
+           '(bi/+ (bi/access $var "a") (bi/primary (bi/* (bi/access "P") (bi/access "Q")) (bi/access (bi/access "b") "c")))))
+    ;; Currently here <=====================================================================================================================
+    (is (= '(bi/primary-fn (bi/access (bi/access (bi/access (bi/access $var "a") "b") "c") "d") (* "Price" "Quantity"))
+           (m2c/rewrite* :ptag/exp "$var.a.b.c.(Price * Quantity)" :rewrite? true)))
     (is (= '(clojure.core/-> (clojure.core/fn [$v $i $a] (< (bi/access $v "cbc_InvoicedQuantity") 0))
                              (clojure.core/with-meta {:params '[$v $i $a], :body '(< (bi/access $v "cbc_InvoicedQuantity") 0)}))
            (m2c/rewrite* :ptag/ata-fn "function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }" :rewrite? true)))
@@ -56,25 +62,14 @@
              (bi/access
               (bi/access
                (bi/$filter
-                (bi/access $BPCI "cac_InvoiceLine")
-                (clojure.core/-> (clojure.core/fn [$v $i $a] (< (bi/access $v "cbc_InvoicedQuantity") 0))
-                                 (clojure.core/with-meta {:params '[$v $i $a], :body '(< (bi/access $v "cbc_InvoicedQuantity") 0)})))
-               "cac_Price")
-              "cbc_PriceAmount"))
-           (m2c/rewrite* :ptag/exp "$sum($filter($BPCI.cac_InvoiceLine, function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }).cac_Price.cbc_PriceAmount)" :rewrite? true)))
-    (is (= '(bi/primary-fn
-             (bi/$filter
-              (bi/access $BPCI "cac_InvoiceLine")
-              (clojure.core/-> (clojure.core/fn [$v $i $a] (< (bi/access $v "cbc_InvoicedQuantity") 0))
-                               (clojure.core/with-meta {:params '[$v $i $a], :body '(< (bi/access $v "cbc_InvoicedQuantity") 0)})))
-             (* (bi/access "cac_Price" "cbc_PriceAmount") "cbc_InvoicedQuantity"))
-           (m2c/rewrite* :ptag/exp "$filter($BPCI.cac_InvoiceLine, function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }).(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))" :rewrite? true)))
-    (is (= '(bi/$sum (bi/primary-fn (bi/access $BPCI "cac_InvoiceLine") (bi/access "cac_Price" "cbc_PriceAmount")))
-           (m2c/rewrite* :ptag/exp "$sum($BPCI.cac_InvoiceLine.(cac_Price.cbc_PriceAmount))" :rewrite? true)))
-    (is (= '(bi/$sum (bi/primary-fn (bi/access $BPCI "cac_InvoiceLine") (bi/$number (bi/access "cac_Price" "cbc_PriceAmount"))))
-           (m2c/rewrite* :ptag/exp "$sum($BPCI.cac_InvoiceLine.($number(cac_Price.cbc_PriceAmount)))" :rewrite? true)))
-    (is (= '(bi/$sum (bi/primary-fn (bi/access $BPCI "cac_InvoiceLine") (* (bi/access "cac_Price" "cbc_PriceAmount") "cbc_InvoicedQuantity")))
-           (m2c/rewrite* :ptag/exp "$sum($BPCI.cac_InvoiceLine.(cac_Price.cbc_PriceAmount * cbc_InvoicedQuantity))" :rewrite? true)))))
+                (bi/access $v "InvoiceLine")
+                (clojure.core/-> (clojure.core/fn [$v $i $a] (< (bi/access $v "Quantity") 0))
+                                 (clojure.core/with-meta {:params '[$v $i $a], :body '(< (bi/access $v "Quantity") 0)})))
+               "Price")
+              "PriceAmount"))
+           (m2c/rewrite* :ptag/exp "$sum($filter($v.InvoiceLine, function($v,$i,$a) { $v.Quantity < 0 }).Price.PriceAmount)" :rewrite? true)))
+    (is (= '(bi/$sum (bi/primary-fn (bi/access $v "InvoiceLine") (bi/access "Price" "PriceAmount")))
+           (m2c/rewrite* :ptag/exp "$sum($v.InvoiceLine.(Price.PriceAmount))" :rewrite? true)))))
 
 (deftest expr-executions
   (testing "execution of small expressions"
@@ -83,7 +78,7 @@
     (is (= {"match" "xababy", "index" 6, "groups" ["ab"]}
            (m2c/rewrite* :ptag/exp "$match(\"foobarxababy\",/\\d*x(ab)+y/)" :execute? true)))))
 
-(deftest code-body-exeuctions
+(deftest code-block-executions
   (testing "execution of code bodies"
     (is (= [2 3 4 5 6] (m2c/rewrite* :ptag/MapSpec "($inc := function($i)    {$i + 1};  $map([1..5], $inc))"    :execute? true)))
     (is (= 15          (m2c/rewrite* :ptag/MapSpec "($add := function($i, $j){$i + $j}; $reduce([1..5], $add))" :execute? true)))

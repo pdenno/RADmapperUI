@@ -73,8 +73,8 @@
 (def boolean-operators '{:and and :or or})
 (def string-operators '{\& bi/&})
 (def path-operator '{\. bi/access})
-;;; POD Re: binary-operator? see also http://docs.jsonata.org/other-operators; I'm not doing everything yet.
-(def binary-operator? (merge numeric-operators comparison-operators boolean-operators string-operators path-operator))
+;;; POD Re: binary-op? see also http://docs.jsonata.org/other-operators; I'm not doing everything yet.
+(def binary-op? (merge numeric-operators comparison-operators boolean-operators string-operators path-operator))
 
 (def ^:private syntactic ; chars that are valid tokens in themselves. 
   #{\[, \], \(, \), \{, \}, \=, \,, \., \:, \;, \*, \+, \/, \-, \<, \>, \%, \&, \\, \?})
@@ -121,6 +121,8 @@
       {:raw "/" :tkn \/})))
 
 (defn single-quoted-string
+  "Return a token map for a single-quoted string. Note that for double-quoted strings,
+   you get this for free from the Clojure reader."
   [s]
   (loop [chars (rest s)
          raw "'"
@@ -190,7 +192,7 @@
          (let [pos (position-break s)
                word (subs s 0 (or pos (count s)))]
            (or
-            (and (builtin-fns word) {:ws ws :raw word :tkn word})
+            ;(and (builtin-fns word) {:ws ws :raw word :tkn word})
             (and (keywords word) {:ws ws :raw word :tkn (keyword word)})
             (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)] ; two types of 'identiers': fields, $ids
               (if (str/starts-with? id "$")
@@ -481,8 +483,7 @@
 (defn id?    [x] (instance? JaId x))
 (defn field? [x] (instance? JaField x))
 
-;;;======================================================================================
-;;;=============================== Message Mapper Grammar ===============================
+;;;=============================== Grammar ===============================
 (s/def ::MapSpec (s/keys :req-un [::body]))
 (defrecord JaMapSpec [name preamble bound-vars body])
 ;;; <transform> ::= ( 'transform' <id> '{' <preamble> '}' )? ( '('  <global-params>* <js-map>* ')' | <js-map>* )
@@ -641,7 +642,7 @@
                             tkn# (:tkn ps-done#)]
                         (if ~suppress-bin-op? ; No expand-time or confused by tkn#
                           {:operand-tag ~tag}
-                          (when (or (binary-operator? tkn#) (= tkn# \[)) {:operand-tag ~tag :next-tkn tkn#})))
+                          (when (or (binary-op? tkn#) (= tkn# \[)) {:operand-tag ~tag :next-tkn tkn#})))
                       (catch Exception _e# nil)))
               tags)))
 
@@ -652,7 +653,7 @@
    expression such as '<exp> ? <exp> : <exp>'. That would result in a non-consuming loop."
   [ps]
   (binding [*debugging?* false] ; I don't think we need to see this!
-    (continue-mac ps [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited :ptag/unary-op-exp])))
+    (continue-mac ps [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/paren-delimited-exp :ptag/unary-op-exp])))
 
 (defn operand-exp-no-operator?
   "Return one of [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited] if the front
@@ -661,7 +662,7 @@
    expression such as '<exp> ? <exp> : <exp>'. That would result in a non-consuming loop."
   [ps]
   (binding [*debugging?* false] ; I don't think we need to see this!
-    (continue-mac ps [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/delimited :ptag/unary-op-exp] :suppress-bin-op? true)))
+    (continue-mac ps [:ptag/field :ptag/id :ptag/literal :ptag/fn-call :ptag/paren-delimited-exp :ptag/unary-op-exp] :suppress-bin-op? true)))
 
 (defparse :ptag/field
   [ps]
@@ -675,7 +676,7 @@
     (assoc ?ps :result (:tkn ?ps))
     (eat-token ?ps id?)))
 
-;;; <exp> ::=  <binary-exp> | (<builtin-un-op> <exp>) | <paren-delimited-exp> | <square-delimited-exp> | <fn-call> | <literal> | <field> | <$id>) ('?' <conditional-tail>)?
+;;; <exp> ::=  ( <filter-exp> | <binary-exp> | (<builtin-un-op> <exp>) | <paren-delimited-exp> | <square-delimited-exp> | <fn-call> | <literal> | <field> | <$id>)  <conditional-tail>)?
 (defparse :ptag/exp
   [ps & {:keys [suppress-tail?]}]
   (let [tkn   (:tkn ps)
@@ -703,8 +704,9 @@
       (parse :ptag/conditional-tail base-ps :predicate (:result base-ps))
       base-ps)))
 
-;;; <binary-exp>    ::= <operand-exp> <binary-op> <exp> ) 
-;;; <operand-exp>   ::= <field> | <id> | literal | <fn-call> | <delimited> | <unary-op-exp>
+;;; <binary-exp>    ::= <operand-exp> <binary-op> <exp>
+;;; <binary-exp>    ::= <operand-exp> <binary-op> <exp> (<binary-op> <exp>)*
+;;; <operand-exp>   ::= <field> | <id> | literal | <fn-call> | <paren-delimited-exp> | <unary-op-exp>
 (defrecord JaBinOpExp [exp1 bin-op exp2])
 (defparse :ptag/binary-exp
   [ps & {:keys [operand-tag]}]
@@ -712,7 +714,7 @@
     (parse operand-tag ?ps) ; Parametric tag!
     (store ?ps :exp1)
     (store ?ps :op :tkn)
-    (eat-token ?ps binary-operator?)
+    (eat-token ?ps binary-op?)
     (parse :ptag/exp ?ps :suppress-tail? true) ; Suppress-tail? so that the caller can consume \? etc.
     (assoc ?ps :result (->JaBinOpExp (recall ?ps :exp1) (recall ?ps :op) (:result ?ps)))))
 
@@ -729,7 +731,7 @@
     (assoc ?ps :result (->JaFilterExp (recall ?ps :operand) (:result ?ps)))))
 
 (defrecord JaConditionalExp [predicate exp1 exp2])
-;;; <conditional-tail> ::= '?'  <exp> ':' <exp>
+;;; <conditional-tail> ::=  <exp> ':' <exp>
 (defparse :ptag/conditional-tail
   [ps & {:keys [predicate]}]
   (as-> ps ?ps
@@ -770,7 +772,7 @@
   (parse-list pstate \[ \] \, :ptag/exp))
 
 (defrecord JaMapPair [key val])
-;;; <map-par> ::=  <string>" ":" <exp> 
+;;; <map-pair> ::=  <string>" ":" <exp> 
 (defparse :ptag/map-pair
   [pstate]
   (as-> pstate ?ps
@@ -782,7 +784,7 @@
                         (recall ?ps :key)
                         (:result ?ps)))))
 
-;;; <js-map> ::= "{" <map-pair> [, <map-pair> ]* "}"
+;;; <js-map> ::= "{" <map-pair> (',' <map-pair> )* "}"
 ;;; (parse-string :ptag/js-map "{\"foo\" : 1, \"bar\": 2}")
 (defrecord JaJsMap [map-pairs])
 (defparse :ptag/js-map
@@ -807,6 +809,14 @@
       (as-> ps ?ps
           (parse-list ?ps \[ \] \, :ptag/exp)
           (assoc ?ps :result (->JaArrayOrFilterExp (:result ?ps)))))))
+
+(defrecord JaParenDelimitedExp [exp])
+(defparse :ptag/paren-delimited-exp
+  [ps]
+  (as-> ps ?ps
+    (eat-token ?ps \()
+    (parse :ptag/exp ?ps)
+    (assoc ?ps :result (->JaParenDelimitedExp (:result ?ps)))))
 
 ;;; The JSONata range expression is a bit weird; it is not a binary op but a construct with [ and ]. 
 ;;; <range-exp> ::= '[' <exp> '..' <exp> ']'
@@ -859,14 +869,26 @@
 (defparse :ptag/fn-call
   [ps]
   (as-> ps ?ps
+    (store ?ps :fn-name :tkn)
+    (eat-token ?ps id?)
+    (eat-token ?ps \()
+    (parse-list-terminated ?ps :term-fn #(= % \)) :sep-fn #(= % \,))
+    (store ?ps :args)
+    (eat-token ?ps \))
+    (assoc ?ps :result (->JaFnCall (:id-name (recall ?ps :fn-name)) (recall ?ps :args)))))
+
+#_(defparse :ptag/fn-call
+  [ps]
+  (as-> ps ?ps
     (if (builtin-fns (:tkn ?ps))
       (-> ?ps (store :fn-name :tkn) eat-token)
-      (-> (parse :ptag/id ?ps) (store :fn-name)))
+      (-> (parse :ptag/id ?ps) :id-name (store :fn-name)))
     (eat-token ?ps \()
     (parse-list-terminated ?ps :term-fn #(= % \)) :sep-fn #(= % \,))
     (store ?ps :args)
     (eat-token ?ps \))
     (assoc ?ps :result (->JaFnCall (recall ?ps :fn-name) (recall ?ps :args)))))
+
 
 ;;; function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }
 ;;; fn-def ::= 'function' '(' <$id> [',' <$id>]* ')' '{' <exp> '}'
