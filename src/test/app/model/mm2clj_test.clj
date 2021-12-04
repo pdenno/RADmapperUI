@@ -49,6 +49,8 @@
            (m2c/rewrite* :ptag/exp "a + b * $f(c + d)" :rewrite? true)))
     (is (= (m2c/rewrite* :ptag/exp "$var.a + b.c.(P * Q)" :rewrite? true)
            '(bi/+ (bi/access $var "a") (bi/primary (bi/* (bi/access "P") (bi/access "Q")) (bi/access (bi/access "b") "c")))))
+    (is (= '(bi/+ (bi/+ (bi/access $var "a") (bi/primary (bi/* (bi/access "P") (bi/access "Q")) (bi/access (bi/access "b") "c"))) (bi/access "d"))
+           (m2c/rewrite* :ptag/exp "$var.a + b.c.(P * Q) + d" :rewrite? true)))
     ;; Currently here <=====================================================================================================================
     (is (= '(bi/primary-fn (bi/access (bi/access (bi/access (bi/access $var "a") "b") "c") "d") (* "Price" "Quantity"))
            (m2c/rewrite* :ptag/exp "$var.a.b.c.(Price * Quantity)" :rewrite? true)))

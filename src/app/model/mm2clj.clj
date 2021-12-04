@@ -204,7 +204,6 @@
    :arg {:_type :BFLAT, :bf [{:field-name "b", :_type :JaField} \. {:field-name "c", :_type :JaField}]}
    :fn  {:_type :BFLAT, :bf [{:field-name "Price", :_type :JaField} \* {:field-name "Quantity", :_type :JaField}]}}]
                    
-
 (defn reorder-for-primary
   "The syntax <exp-1>.(<exp-2>) is an anomally in the sense that we otherwise
    interpret the 'dot' syntax as path navigation. In this case, in contrast

@@ -704,9 +704,8 @@
       (parse :ptag/conditional-tail base-ps :predicate (:result base-ps))
       base-ps)))
 
-;;; <binary-exp>    ::= <operand-exp> <binary-op> <exp>
-;;; <binary-exp>    ::= <operand-exp> <binary-op> <exp> (<binary-op> <exp>)*
-;;; <operand-exp>   ::= <field> | <id> | literal | <fn-call> | <paren-delimited-exp> | <unary-op-exp>
+;;; <binary-exp>  ::= <operand-exp> <binary-op> <exp>
+;;; <operand-exp> ::= <field> | <id> | literal | <fn-call> | <paren-delimited-exp> | <unary-op-exp>
 (defrecord JaBinOpExp [exp1 bin-op exp2])
 (defparse :ptag/binary-exp
   [ps & {:keys [operand-tag]}]
@@ -816,6 +815,7 @@
   (as-> ps ?ps
     (eat-token ?ps \()
     (parse :ptag/exp ?ps)
+    (eat-token ?ps \))
     (assoc ?ps :result (->JaParenDelimitedExp (:result ?ps)))))
 
 ;;; The JSONata range expression is a bit weird; it is not a binary op but a construct with [ and ]. 
