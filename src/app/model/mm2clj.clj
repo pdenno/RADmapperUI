@@ -35,7 +35,7 @@
                            (or all? rewrite? simplify?) map-simplify
                            (or all? rewrite?)           rewrite))]
         (cond execute? ((:map-fn result))
-              rewrite? (if (= tag :ptag/MapSpec) (:toplevel result) result)
+              rewrite? (if (= tag :ptag/CodeBlock) (:toplevel result) result)
               :else result)))))
 
 ;;; Similar to mmp/defparse except that it serves no role except to make debugging nicer.
@@ -61,7 +61,7 @@
   "Recursively traverse the map structures changing records to maps, 
    removing nil map values, and adding :_type value named after the record."
   [m]
-  (cond (#{app.model.mmp.JaField app.model.mmp.JaId} (type m)) m ; These are preserved for use during execution. 
+  (cond (#{app.model.mmp.JaField app.model.mmp.JaVar} (type m)) m ; These are preserved for use during execution. 
         (record? m)
         (-> {:_type (-> m .getClass .getSimpleName keyword)}
             (into (zipmap (keys m) (map map-simplify (vals m))))
@@ -96,8 +96,8 @@
 
 ;;;----------------------- Evaluation ---------------------------------------
 (defn make-map-fn [m]
-  `(fn []
-     (let [~@(reduce (fn [res vdecl] (into res (rewrite vdecl))) [] (:bound-vars m))]
+  `(~'fn []
+     (~'let [~@(reduce (fn [res vdecl] (into res (rewrite vdecl))) [] (:bound-vars m))]
        ~(-> m :body rewrite))))
 
 ;;; POD It would be nice to say *what symbol* is unresolved. In tracking this down,
@@ -112,7 +112,7 @@
     (eval form)))
 
 ;;;------------------------ Toplevel of rewriting ----------------------------
-(defrewrite :JaMapSpec [m]
+(defrewrite :JaCodeBlock [m]
   (as-> m ?m
       (update-in ?m [:result :preamble :metadata-map] rewrite)
       (assoc  ?m :toplevel (make-map-fn ?m))
@@ -121,37 +121,41 @@
 
 ;;; This puts metadata on the function form for use by $map, $filter, $reduce, etc.
 ;;; User functions also translate using this, but don't use the metadata. 
-(defrewrite :JaAtaFn [m]
-  (let [vars (mapv #(-> % :name symbol) (:vars m))
+(defrewrite :JaFnDef [m]
+  (let [vars (mapv #(-> % :var-name symbol) (:vars m))
         body (-> m :body rewrite)]
-    `(-> (fn ~(mapv rewrite (:vars m)) ~body)
-         (with-meta {:params '~vars :body '~body}))))
+    `(~'-> (~'fn ~(mapv rewrite (:vars m)) ~body)
+         (~'with-meta {:params '~vars :body '~body}))))
 
 (defrewrite :JaVarDecl [m]
   (let [val (-> m :init-val rewrite)]
-    (vector (-> m :var-id :name symbol)
-            (if (= :JaAtaFn (:_type val)) (:form val) val))))
-            
-(defrewrite :JaJsMap
-  [m]
-  `(-> {}
-       ~@(map rewrite (:map-pairs m))))
-
-(defrewrite :JaMapPair
-  [m]
-  `(assoc ~(:key m) ~(rewrite (:val m)))) ; POD maybe don't want keys to be keywords!
+    (vector (-> m :var :var-name symbol)
+            (if (= :JaFnDef (:_type val)) (:form val) val))))
 
 ;(defrewrite :JaField [m] `(~'bi/access ~(-> m :field-name)))
 (defrewrite :JaField [m] (-> m :field-name))
 
-(defrewrite :JaId    [m] (-> m :id-name symbol)) ; POD Temporary? 
-#_(defrewrite :JaId [m]
-  (if (or (:bound? m) (= \$ (get (:name m) 0))) ; POD drop the :bound? part???
-    (-> m :name symbol)
+(defrewrite :JaVar    [m] (-> m :var-name symbol)) ; POD Temporary? 
+#_(defrewrite :JaVar [m]
+  (if (or (:bound? m) (= \$ (get (:var-name m) 0))) ; POD drop the :bound? part???
+    (-> m :var-name symbol)
     (throw (ex-info "Expected an ID that started with a $." {:arg m}))))
 
-(defrewrite :JaParenDelimitedExp [m]
-  `(~'bi/primary-fn ~(-> m :exp rewrite)))
+;;; ALL of these become :MAP ?
+(defrewrite :JaParenDelimitedExp [_m]
+  "No, they don't all become :MAP!")
+
+;;; Some of these become :FILTER
+(defrewrite :JaSquareDelimitedExp [m]
+  (-> m :exp rewrite))
+
+;;; Some of these become :CONSTRUCT
+(defrewrite :JaCurlyDelimitedExp [m]
+  `(~'-> {}
+       ~@(map rewrite (:map-pairs m))))
+
+(defrewrite :JaMapPair [m]
+  `(~'assoc ~(:key m) ~(rewrite (:val m))))
 
 (defrewrite :JaFnCall [m]
   (let [fname (-> m :fn-name)
@@ -167,7 +171,7 @@
 (defrewrite :and [m] (mmp/binary-op? m))
 
 (defrewrite :JaRangeExp [m]
-  `(range ~(rewrite (:start m)) (inc ~(rewrite (:stop m)))))
+  `(~'range ~(rewrite (:start m)) (~'inc ~(rewrite (:stop m)))))
 
 ;;;---------------------------- Binary ops, precedence ordering, and paths --------------------------------------------------
 ;;; This one produces a :BFLAT structure. 
@@ -177,40 +181,18 @@
 (defrewrite :BFLAT [m]
   (-> m :bf connect-bvec-fields rewrite-bvec-as-sexp rewrite))
 
-(defrewrite :JaFilterExp [m]
+#_(defrewrite :JaFilterExp [m]
   `(~'bi/filter-aref
     ~(-> m :operand rewrite)
     ~(-> m :exp-or-index rewrite)))
 
-"$var.a + b.c.(P * Q) + d.e(N * M)"
-(def simple
-{:_type :BFLAT,
- :bf
- [{:id-name "$var", :bound? nil, :_type :JaId}
-  \.
-  {:field-name "a", :_type :JaField}
-  \+
-  {:field-name "b", :_type :JaField}
-  \.
-  {:field-name "c", :_type :JaField}
-  \.
-  {:_type :JaParenDelimitedExp, :exp {:_type :BFLAT, :bf [{:field-name "Price", :_type :JaField} \* {:field-name "Quantity", :_type :JaField}]}}]})
-;;;---------------------------------------------
- [{:id-name "$var", :bound? nil, :_type :JaId}
-  \.
-  {:field-name "a", :_type :JaField}
-  \+
-  {:_type :PRIMARY
-   :arg {:_type :BFLAT, :bf [{:field-name "b", :_type :JaField} \. {:field-name "c", :_type :JaField}]}
-   :fn  {:_type :BFLAT, :bf [{:field-name "Price", :_type :JaField} \* {:field-name "Quantity", :_type :JaField}]}}]
-                   
 (defn reorder-for-primary
   "The syntax <exp-1>.(<exp-2>) is an anomally in the sense that we otherwise
    interpret the 'dot' syntax as path navigation. In this case, in contrast
    what we are after is equivalent to the clojure (map <exp-2> <exp-1>).
-   This function transforms a JaParenDelimitedExp to a PRIMARY by walking backwards
+   This function transforms a JaParenDelimitedExp to a MAP by walking backwards
    over a BFLAT from the :JaParenDelimitedExp while the expression leading to it are path navigations.
-   These become the argument to the PRIMARY."
+   These become the argument to the MAP."
   [bflat]
   (let [[p1 p2] (split-with #(not (type? % :JaParenDelimitedExp)) (:bf bflat))]
     (if (empty? p2)
@@ -220,21 +202,20 @@
             p1-2 (reverse p1-1-r)
             [JaPDE & others] p2
             primary (-> JaPDE
-                        (assoc :_type :PRIMARY)
-                        (assoc :arg {:_type :BFLAT :bf (-> p1-2 butlast vec)}))] ; NO! need to split this one again and call r-f-p on the right half. 
-        #_{:p2 p2 :p1.1 p1-1 :p1.2 p1-2}
+                        (assoc :_type :MAP)
+                        (assoc :arg (-> {:_type :BFLAT :bf (-> p1-2 butlast vec)} reorder-for-primary)))]
         (-> bflat
             (assoc  :bf (conj (vec p1-1) primary))
-            (update :bf into others))))))
+            (update :bf into (-> {:_type :BFLAT :bf (vec others)} reorder-for-primary :bf)))))))
             
-(defrewrite :PRIMARY [m]
-  `(~'bi/primary ~(-> m :exp rewrite) ~(-> m :arg rewrite)))
+(defrewrite :MAP [m]
+  `(~'bi/map-path ~(-> m :exp rewrite) ~(-> m :arg rewrite)))
 
 ;;; Here it makes sense to wrap both of the fields: "a + b * f()"
 ;;; [{:_type :JaField, :field-name "a"} \+ {:_type :JaField, :field-name "b"} \* {:_type :JaFnCall, :fn-name "$f"}]
 ;;;
 ;;; $sum($v.field) 
-;;; [{:_type :JaId :id-name "$v"} \. {:_type :JaField :field-name "field"}]
+;;; [{:_type :JaVar :var-name "$v"} \. {:_type :JaField :field-name "field"}]
 ;;; 
 ;;; [{:_type :JaField :field-name "a"} \+ {:_type :JaField :field-name "b"} \* {:_type :JaFnCall :fn-name "$f"}]
 (defn connect-bvec-fields
@@ -331,7 +312,7 @@
   (or (string? exp)
       (number? exp)
       (keyword? exp)
-      (and (map? exp) (#{:JaField :JaId} (:_type exp)))))
+      (and (map? exp) (#{:JaField :JaVar} (:_type exp)))))
 
 ;;;**** Walk the structure. When you encounter a BVEC, call collect-bvec.
 ;;;     Note: collect-bvec calls this on its operands and eventually returns a BFLAT.

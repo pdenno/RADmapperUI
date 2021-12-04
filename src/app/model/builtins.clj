@@ -12,6 +12,10 @@
    [dk.ative.docjure.spreadsheet :as ss]
    [taoensso.timbre :as log]))
 
+;;; ToDo:
+;;;   1) Singleton wrapper (on defn* ?)
+;;;   2) Implement dynamic var *advance* ???
+
 (defn jsonata-flatten
   "See http://docs.jsonata.org/processing section 'Sequences'"
   [s]
@@ -22,8 +26,6 @@
       (== 1 len) (first res)
       :else res)))
   
-;;; POD ToDo: Replace the body of the higher level functions with a macro. (Maybe?)
-
 (def $ "The JSONata context variable." (atom nil))
 (def $$ "The JSONata root variable." (atom nil))
 
@@ -31,7 +33,7 @@
 ;;; POD This jumps through some hoops to avoid ns-qualified params. Is there another way?
 ;;; (macroexpand-1 `(defn* example "This is an example." [x y_] {:val (+ x y_)}))
 (defmacro defn*
-  "Define two functions using the body:
+  "Define two function arities using the body:
      (1) the ordinary one, that has the usual arguments for the built-in, and,
      (2) a function where the missing argument will be assumed to be the context variable, $.
    The parameter ending in a \\_ is the one elided in (2). (There must be such a parameter.)
@@ -266,32 +268,12 @@
                       :else (recur (rest c) (func (first c))))),
               :else (throw (ex-info "$single expects a function of 1 to 3 parameters:"
                                     {:vars (-> func meta :params)}))))))
-  
-;;; POD Does it make more sense to try to avoid the need for this by catching it in mm2clj?
-;;;(bi/rewrite-for-primary-fn '(* {:type :MmFieldAccess, :name "Price"} {:type :MmFieldAccess, :name "Quantity"}) 'p13)
-;;; ==> (* (bi/access p13 "Price") (bi/access p13 "Quantity"))
-(defn rewrite-for-primary-fn
-  "Primary-fn body as produced by rewrite doesn't explicitly reference the variable bound
-   to the object on which the body is applied. This makes those references explicit.
-   For example: (* 'C' (bi/access 'D' 'E'))) ==>
-                (* (bi/access _arg 'C') (bi/access (bi/access _arg 'D') 'E'))."
-  [body bind-var]
-  (letfn [(rewrite-inserting-access [x]
-            (cond (and (map? x) (= :MmFieldAccess (:type x)))  `(bi/access ~bind-var ~(:name x))
-                  (seq? x)                                   (map rewrite-inserting-access x)
-                  :else                                         x))]
-    (rewrite-inserting-access body)))
 
-(defn ensure-vec [x] (if (vector? x) x (vector x)))
-
-;;; (macroexpand-1 '(bi/primary-fn $FOO (* {:type :MmFieldAccess, :name "Price"} {:type :MmFieldAccess, :name "Quantity"})))
-;;; ==> (mapv (fn [parg83539] (* (bi/access parg83539 "Price") (bi/access parg83539 "Quantity"))) (app.model.builtins/ensure-vec $FOO))
-;;; POD This needs investigation. Why is the rewrite only looking for bi/access? Also, can I just send it the <=========================================================================
-(defmacro primary-fn
-  [arg-form body]
-  (let [param (gensym "parg")]
-    `(mapv (fn [~param] ~(rewrite-for-primary-fn body param))
-           (ensure-vec ~arg-form))))
+;;; POD NYI
+(defn map-path
+  "Run Clojure map on the argument."
+  [fn arg]
+  (log/info "NYI: map-path fn:" fn "arg:" arg))
 
 (defn strcat
   "The JSONata & operator."
