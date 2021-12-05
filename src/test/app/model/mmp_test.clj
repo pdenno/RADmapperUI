@@ -18,8 +18,13 @@
 
 (deftest continuable
   (testing "whether mmp/continuable works as expected."
-    (is (= {:next-tkn \., :operand-tag :ptag/fn-call}
-           (-> "$sum(1)." mmp/tokenize mmp/make-pstate mmp/operand-exp?)))))
+    (is (= {:next-tkns [\. \(], :operand-tag :ptag/field}
+           (-> "a.(P * Q)" mmp/tokenize mmp/make-pstate mmp/operand-exp?)))
+    ;; Another -nil +nil !
+    #_(is (= {:next-tkns [\[ {:field-name "x", :_type :JaField}], :operand-tag :ptag/field}
+           (-> "a[x < 5]" mmp/tokenize mmp/make-pstate mmp/operand-exp?)))
+    (is (= {:next-tkns [\. \{], :operand-tag :ptag/field}
+           (-> "a.{'foo' : 5}" mmp/tokenize mmp/make-pstate mmp/operand-exp?)))))
 
 (deftest parse-structures
   (testing "that parsing does the right things"

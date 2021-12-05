@@ -82,8 +82,8 @@
 (def ^:private long-syntactic ; chars that COULD start a multi-character syntactic elements. 
   #{\<, \>, \=, \., \:, \/, \'}) ; Don't put eol-comment (//) here. \/ is for regex vs divide.
 
-(defrecord JaVar [var-name bound? _type])
-(defrecord JaField [field-name _type])
+(defrecord JaVar [var-name bound?])
+(defrecord JaField [field-name])
 (defrecord JaEOLcomment [text])
 
 ;;; (regex-from-string "/abc\\/.*/") 
@@ -192,8 +192,8 @@
             (and (keywords word) {:ws ws :raw word :tkn (keyword word)})
             (when-let [[_ id] (re-matches #"^([\$,a-zA-Z][A-Za-z0-9\_\?]*).*" word)] ; two types of 'identiers': fields, $ids
               (if (str/starts-with? id "$")
-                {:ws ws :raw id :tkn (->JaVar id nil :JaVar)}
-                {:ws ws :raw id :tkn (->JaField id :JaField)}))))
+                {:ws ws :raw id :tkn (->JaVar id nil)}
+                {:ws ws :raw id :tkn (->JaField id)}))))
          (throw (ex-info "Char starts no known token: " {:raw c :line line})))))
 
 (defn tokenize
@@ -251,6 +251,7 @@
   "Move head of :tokens to :tkn ('consuming' the old :tkn) With 2 args, test :tkn first."
   ([pstate] (eat-token-aux pstate))
   ([pstate test]
+   (when *debugging?* (cl-format *out* "~%~AEAT ~A" (util/nspaces (* 3 (-> pstate :stack count))) (:tkn pstate)))
    (if (match-tkn test (:tkn pstate))
        (eat-token-aux pstate)
        (throw (ex-info "eat-token test failed" {:test test :tkn (:tkn pstate) :pstate pstate})))))
@@ -632,13 +633,11 @@
 
 (defmacro continue-mac
   "Abbreviation of tedious code."
-  [var tags & {:keys [suppress-bin-op?]}]
+  [var tags]
   `(or ~@(map (fn [tag]
                 `(try (let [ps-done# (parse ~tag ~var)
-                            tkn# (:tkn ps-done#)]
-                        (if ~suppress-bin-op? ; No expand-time or confused by tkn#
-                          {:operand-tag ~tag}
-                          (when (or (binary-op? tkn#) (= tkn# \[)) {:operand-tag ~tag :next-tkn tkn#})))
+                            tkn# [(:tkn ps-done#) (look ps-done# 1)]]
+                        {:operand-tag ~tag :next-tkns tkn#})
                       (catch Exception _e# nil)))
               tags)))
 
@@ -649,9 +648,9 @@
    expression such as '<exp> ? <exp> : <exp>'. That would result in a non-consuming loop."
   [ps]
   (binding [*debugging?* false] ; I don't think we need to see this!
-    (continue-mac ps [:ptag/field :ptag/var :ptag/literal :ptag/fn-call :ptag/paren-delimited-exp :ptag/unary-op-exp])))
+    (continue-mac ps [:ptag/field :ptag/var :ptag/literal :ptag/fn-call #_:ptag/paren-delimited-exp :ptag/unary-op-exp])))
 
-(defn operand-exp-no-operator?
+#_(defn operand-exp-no-operator?
   "Return one of [:ptag/field :ptag/var :ptag/literal :ptag/fn-call :ptag/delimited] if the front
    of the token stack is something that could be continued as a binary expression followed by a binary operator.
    This is called by the <exp> grammar rule, so you can't use it to anticipate something that starts with an
@@ -672,18 +671,31 @@
     (assoc ?ps :result (:tkn ?ps))
     (eat-token ?ps id?)))
 
-;;; <exp> ::=  ( <filter-exp> | <binary-exp> | (<builtin-un-op> <exp>) | <delimited-exp> | <fn-call> | <literal> | <field> | <$id>)  <conditional-tail>)?
+(defn delimited-next?
+  "Check 'next-tkns' from operand-exp?. Return true if the tokens
+   start a delimited-exp (as opposed to a fn-call, etc.)."
+  [{:keys [next-tkns]}]
+  (or (#{[\., \{], [\., \(]} next-tkns)
+      (= \[ (first next-tkns))))
+
+(defn binary-next?
+  "Check 'next-tkns' from operand-exp?. Return true if the tokens
+   start a delimited-exp (as opposed to a fn-call, etc.)."
+  [{:keys [next-tkns]}]
+  (-> next-tkns first binary-op?))
+
+(defrecord JaBinOpExp [exp1 bin-op exp2])
+;;; <exp> ::=  ( <delimited-exp> | <binary-exp> | (<builtin-un-op> <exp>) | <fn-call> | <literal> | <field> | <$id>) ( <conditional-tail> | <exp> )?
 (defparse :ptag/exp
-  [ps & {:keys [suppress-tail?]}]
+  [ps & {:keys [in-binary?]}]
   (let [tkn   (:tkn ps)
         tkn2  (look ps 1)
-        {:keys [operand-tag next-tkn] :as binary-success?} (operand-exp? ps)
-        base-ps (cond (and binary-success? (= next-tkn \[))                       ; <filter-exp> 
-                      (parse :ptag/filter-exp ps :operand-tag operand-tag),       
-                      binary-success?                                             ; <binary-exp>
-                      (parse :ptag/binary-exp ps :operand-tag operand-tag),
+        operand-look (operand-exp? ps)
+        base-ps (cond (delimited-next? operand-look)                              ; <delimited-exp> 
+                      (parse :ptag/delimited-exp ps :operand-info operand-look),
+                      (and (not in-binary?) (binary-next? operand-look))           ; <binary-exp>
+                      (parse :ptag/binary-exp ps :operand-info operand-look),
                       (builtin-un-op tkn) (parse :ptag/unary-op-exp ps),          ; <unary-op-exp>
-                      (#{\( \{ \[} tkn) (parse :ptag/delimited-exp ps),           ; <delimited-exp>
                       (= tkn :function) (parse :ptag/fn-def ps),
                       (and (or (builtin-fns tkn) (id? tkn)) (= \( tkn2))          ; <fn-call>
                       (parse :ptag/fn-call ps),
@@ -694,26 +706,80 @@
                       :else
                       (throw (ex-info "Expected a unary-op, (, {, [, fn-call, literal, $id, or path element."
                                       {:got tkn :pstate ps})))]
-    (if (and (= \? (:tkn base-ps)) (not suppress-tail?))
-      (parse :ptag/conditional-tail base-ps :predicate (:result base-ps))
-      base-ps)))
+    (cond (and (= \? (:tkn base-ps)) (not in-binary?))
+          (parse :ptag/conditional-tail base-ps :predicate (:result base-ps))
+          (and (not in-binary?) (-> base-ps :tkn binary-op?))
+          (as-> base-ps ?ps
+            (store ?ps :operator :tkn)
+            (eat-token ?ps)
+            (parse :ptag/exp ?ps :in-binary? true)
+            (assoc ?ps :result (->JaBinOpExp (:result base-ps) (recall ?ps :operator) (:result ?ps))))
+          :else base-ps)))
 
 ;;; <binary-exp>  ::= <operand-exp> <binary-op> <exp>
-;;; <operand-exp> ::= <field> | <var> | literal | <fn-call> | <paren-delimited-exp> | <unary-op-exp>
-(defrecord JaBinOpExp [exp1 bin-op exp2])
+;;; <operand-exp> ::= <field> | <var> | literal | <fn-call> | <delimited-exp> | <unary-op-exp>    <====================================== Not really, not if <delimited-exp> might need to eat \. too.
 (defparse :ptag/binary-exp
-  [ps & {:keys [operand-tag]}]
+  [ps & {:keys [operand-info]}]
   (as-> ps ?ps
-    (parse operand-tag ?ps) ; Parametric tag!
+    (parse (:operand-tag operand-info) ?ps) ; Parametric tag!
     (store ?ps :exp1)
     (store ?ps :op :tkn)
     (eat-token ?ps binary-op?)
-    (parse :ptag/exp ?ps :suppress-tail? true) ; Suppress-tail? so that the caller can consume \? etc.
+    (parse :ptag/exp ?ps #_#_:in-binary? true) ; in-binary? so that the caller can consume \?, and other reasons.
     (assoc ?ps :result (->JaBinOpExp (recall ?ps :exp1) (recall ?ps :op) (:result ?ps)))))
 
+;;; <delimited-exp> ::= <operand-exp> ( <paren-delimited-exp> | <curly-delimited-exp> | <square-delimited-exp> ) <======================== Not really, there is the \. to deal with in two of these.
+(defparse :ptag/delimited-exp
+  [ps & {:keys [operand-info]}]
+  (let [{:keys [operand-tag next-tkns]} operand-info]
+    (as-> ps ?ps
+      (parse operand-tag ?ps) ; Parametric tag! 
+      (store ?ps :operand)    ; Note that this ISN'T THE WHOLE OPERAND...See rewriting. 
+      (cond (= [\. \(] next-tkns) (as-> ?ps ?ps1
+                                    (eat-token ?ps1 \.)
+                                    (parse :ptag/paren-delimited-exp ?ps1)),
+            (= [\. \{] next-tkns) (as-> ?ps ?ps1
+                                    (eat-token ?ps1 \.)
+                                    (parse :ptag/curly-delimited-exp ?ps1)),
+            (= \[ (first next-tkns)) (parse :ptag/square-delimited-exp ?ps),
+            :else (throw (ex-info "Expected a delimited-exp." {:operand-info operand-info})))
+      (assoc-in ?ps [:result :operand] (recall ?ps :operand)))))
+
+(defrecord JaParenDelimitedExp [exp operand])
+(defparse :ptag/paren-delimited-exp
+  [ps]
+  (as-> ps ?ps
+    (eat-token ?ps \()
+    (parse :ptag/exp ?ps)
+    (eat-token ?ps \))
+    (assoc ?ps :result (map->JaParenDelimitedExp {:exp (:result ?ps)}))))
+
+(defrecord JaSquareDelimitedExp [operand exp])
+;;; <square-delimited-exp> ::==  <range-exp> | <array>
+;;; Note that some arrays (one element and doesn't evaluate to a number) are actually filter expressions.
+(defparse :ptag/square-delimited-exp
+  [ps]
+  (let [tvec (token-vec ps)
+        close-pos (when (= (first tvec) \[) (find-balanced-pos tvec \]))
+        range-pos (when close-pos (find-token tvec :range :stop-pos close-pos))]
+    (if (and close-pos range-pos (< range-pos close-pos))
+      (parse :ptag/range-exp ps), ; <range-exp>
+      (as-> ps ?ps
+          (parse-list ?ps \[ \] \, :ptag/exp)
+          (assoc ?ps :result (map->JaSquareDelimitedExp {:exp (:result ?ps)}))))))
+
+;;; <obj> ::= "{" <map-pair> (',' <map-pair> )* "}"
+;;; (parse-string :ptag/js-map "{\"foo\" : 1, \"bar\": 2}")
+(defrecord JaCurlyDelimitedExp [operand map-pairs])
+(defparse :ptag/curly-delimited-exp
+  [ps]
+  (as-> ps ?ps
+    (parse-list ?ps \{ \} \, :ptag/map-pair)
+    (assoc ?ps :result (map->JaCurlyDelimitedExp {:exp (:result ?ps)}))))
+
 ;;; <filter-exp> ::=  <operand-exp> '[' <exp> ']'
-(defrecord JaFilterExp [operand exp-or-index])
-(defparse :ptag/filter-exp
+#_(defrecord JaFilterExp [operand exp-or-index])
+#_(defparse :ptag/filter-exp
   [ps & {:keys [operand-tag]}]
   (as-> ps ?ps
     (parse operand-tag ?ps) ; Parametric tag!
@@ -743,7 +809,7 @@
     (as-> ps ?ps
       (store ?ps :op :tkn)
       (eat-token ?ps builtin-un-op)
-      (let [{:keys [operand-tag]} (operand-exp-no-operator? ?ps)]
+      (let [{:keys [operand-tag]} (operand-exp? ?ps)] ; POD was operand-exp-no-operator?
         (as-> ?ps ?ps1
         (parse operand-tag ?ps1)
         (assoc ?ps1 :result (->JaUniOpExp (recall ?ps1 :op) (:result ?ps1)))))))
@@ -763,46 +829,6 @@
 (defparse :ptag/array-access-tail
   [pstate]
   (parse-list pstate \[ \] \, :ptag/exp))
-
-(defparse :ptag/delimited-exp
-  [ps]
-  (let [tkn (:tkn ps)]
-    (case tkn
-      \( (parse :ptag/paren-delimited-exp ps)
-      \[ (parse :ptag/square-delimited-exp ps)
-      \{ (parse :ptag/curly-delimited-exp ps))))
-
-(defrecord JaParenDelimitedExp [exp])
-(defparse :ptag/paren-delimited-exp
-  [ps]
-  (as-> ps ?ps
-    (eat-token ?ps \()
-    (parse :ptag/exp ?ps)
-    (eat-token ?ps \))
-    (assoc ?ps :result (->JaParenDelimitedExp (:result ?ps)))))
-
-(defrecord JaSquareDelimitedExp [exp]) ; I think there is another used (other than a JSON map literal) for \{ too!
-;;; <square-delimited-exp> ::==  <range-exp> | <array>
-;;; Note that some arrays (one element and doesn't evaluate to a number) are actually filter expressions.
-(defparse :ptag/square-delimited-exp
-  [ps]
-  (let [tvec (token-vec ps)
-        close-pos (when (= (first tvec) \[) (find-balanced-pos tvec \]))
-        range-pos (when close-pos (find-token tvec :range :stop-pos close-pos))]
-    (if (and close-pos range-pos (< range-pos close-pos))
-      (parse :ptag/range-exp ps), ; <range-exp>
-      (as-> ps ?ps
-          (parse-list ?ps \[ \] \, :ptag/exp)
-          (assoc ?ps :result (->JaSquareDelimitedExp (:result ?ps)))))))
-
-;;; <obj> ::= "{" <map-pair> (',' <map-pair> )* "}"
-;;; (parse-string :ptag/js-map "{\"foo\" : 1, \"bar\": 2}")
-(defrecord JaCurlyDelimitedExp [map-pairs])
-(defparse :ptag/curly-delimited-exp
-  [pstate]
-  (as-> pstate ?ps
-    (parse-list ?ps \{ \} \, :ptag/map-pair)
-    (assoc ?ps :result (->JaCurlyDelimitedExp (:result ?ps)))))
 
 (defrecord JaMapPair [key val])
 ;;; <map-pair> ::=  <string>" ":" <exp>

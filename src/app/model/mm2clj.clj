@@ -14,7 +14,7 @@
 (def tags (atom []))
 (def locals (atom [{}]))
 (declare map-simplify remove-nils rewrite )
-(declare binops2bvecs walk-for-bvecs reorder-for-primary connect-bvec-fields rewrite-bvec-as-sexp precedence op-precedence)
+(declare binops2bvecs walk-for-bvecs reorder-for-map-path connect-bvec-fields rewrite-bvec-as-sexp precedence op-precedence)
 
 ;;; ToDo:
 ;;;   - Investigate Small Clojure Interpreter.
@@ -61,11 +61,9 @@
   "Recursively traverse the map structures changing records to maps, 
    removing nil map values, and adding :_type value named after the record."
   [m]
-  (cond (#{app.model.mmp.JaField app.model.mmp.JaVar} (type m)) m ; These are preserved for use during execution. 
-        (record? m)
-        (-> {:_type (-> m .getClass .getSimpleName keyword)}
-            (into (zipmap (keys m) (map map-simplify (vals m))))
-            remove-nils),
+  (cond (record? m) (-> {:_type (-> m .getClass .getSimpleName keyword)}
+                        (into (zipmap (keys m) (map map-simplify (vals m))))
+                        remove-nils),
         (coll? m) (mapv map-simplify m),
         :else m))
         
@@ -176,17 +174,66 @@
 ;;;---------------------------- Binary ops, precedence ordering, and paths --------------------------------------------------
 ;;; This one produces a :BFLAT structure. 
 (defrewrite :JaBinOpExp [m]
-  (-> m  binops2bvecs walk-for-bvecs reorder-for-primary rewrite))
+  (-> m  binops2bvecs walk-for-bvecs #_reorder-for-map-path rewrite)) ;<================================================ TEMP ???
 
 (defrewrite :BFLAT [m]
   (-> m :bf connect-bvec-fields rewrite-bvec-as-sexp rewrite))
+
+(defn binops2bvecs 
+  "Walk structure rewriting JaBinOpExp as a map with :_type :BVEC and :bvec, a vector of the arguments and operators.
+   This doesn't flatten things, just gets the bvecs in there."
+  [exp]
+  (cond (vector? exp) (mapv binops2bvecs exp)
+        (seq? exp)    (map  binops2bvecs exp)
+        (and (map? exp) (type? exp :JaBinOpExp))
+        (as-> exp ?e
+          (assoc ?e :bvec [(-> ?e :exp1 binops2bvecs) (:bin-op ?e) (-> ?e :exp2 binops2bvecs)])
+          (assoc ?e :_type :BVEC)
+          (dissoc ?e :exp1 :bin-op :exp2))
+        (map? exp) (reduce-kv (fn [m k v] (assoc m k (binops2bvecs v))) {} exp)
+        :else exp))
+
+(defn collect-bvec
+  "Given a BVEC, return the vector of expressions (operands) separated by binary operators it expresses."
+  [bvec]
+  (loop [bv bvec
+         res []]
+    (if (empty? bv)
+      {:_type :BFLAT :bf res}
+      (let [[operand1 op operand2] (:bvec bv)]
+        (if (type? operand2 :BVEC)
+          (recur operand2 
+                 (into res (vector (walk-for-bvecs operand1) op)))
+          (recur []
+                 (into res (vector (walk-for-bvecs operand1) op (walk-for-bvecs operand2)))))))))
+
+(defn atomic?
+  "This is mostly to speed up stepping through walk-for-bvecs!"
+  [exp]
+  (or (string? exp)
+      (number? exp)
+      (keyword? exp)
+      (and (map? exp) (#{:JaField :JaVar} (:_type exp)))))
+
+;;;**** Walk the structure. When you encounter a BVEC, call collect-bvec.
+;;;     Note: collect-bvec calls this on its operands and eventually returns a BFLAT.
+(defn walk-for-bvecs
+  "Walk the structure; when you encounter a BVEC, replace the value with with what is
+   provided by collect-bvec called on the value. collect-bvec calls this function too."
+  [exp]
+  (cond (seq? exp) (map walk-for-bvecs exp)
+        (vector? exp) (mapv walk-for-bvecs exp)
+        (and (map? exp) (type? exp :BVEC)) (collect-bvec exp)
+        (map? exp) (reduce-kv (fn [m k v] (assoc m k (walk-for-bvecs v))) {} exp)
+        (atomic? exp) exp
+        :else exp))
 
 #_(defrewrite :JaFilterExp [m]
   `(~'bi/filter-aref
     ~(-> m :operand rewrite)
     ~(-> m :exp-or-index rewrite)))
 
-(defn reorder-for-primary
+(defn reorder-for-map-path
   "The syntax <exp-1>.(<exp-2>) is an anomally in the sense that we otherwise
    interpret the 'dot' syntax as path navigation. In this case, in contrast
    what we are after is equivalent to the clojure (map <exp-2> <exp-1>).
@@ -203,10 +250,10 @@
             [JaPDE & others] p2
             primary (-> JaPDE
                         (assoc :_type :MAP)
-                        (assoc :arg (-> {:_type :BFLAT :bf (-> p1-2 butlast vec)} reorder-for-primary)))]
+                        (assoc :arg (-> {:_type :BFLAT :bf (-> p1-2 butlast vec)} reorder-for-map-path)))]
         (-> bflat
             (assoc  :bf (conj (vec p1-1) primary))
-            (update :bf into (-> {:_type :BFLAT :bf (vec others)} reorder-for-primary :bf)))))))
+            (update :bf into (-> {:_type :BFLAT :bf (vec others)} reorder-for-map-path :bf)))))))
             
 (defrewrite :MAP [m]
   `(~'bi/map-path ~(-> m :exp rewrite) ~(-> m :arg rewrite)))
@@ -278,54 +325,6 @@
     (-> op op-precedence-tbl :val)
     100))
 
-(defn binops2bvecs 
-  "Walk structure rewriting JaBinOpExp as a map with :_type :BVEC and :bvec, a vector of the arguments and operators.
-   This doesn't flatten things, just gets the bvecs in there."
-  [exp]
-  (cond (vector? exp) (mapv binops2bvecs exp)
-        (seq? exp)    (map  binops2bvecs exp)
-        (and (map? exp) (type? exp :JaBinOpExp))
-        (as-> exp ?e
-          (assoc ?e :bvec [(-> ?e :exp1 binops2bvecs) (:bin-op ?e) (-> ?e :exp2 binops2bvecs)])
-          (assoc ?e :_type :BVEC)
-          (dissoc ?e :exp1 :bin-op :exp2))
-        (map? exp) (reduce-kv (fn [m k v] (assoc m k (binops2bvecs v))) {} exp)
-        :else exp))
-
-(defn collect-bvec
-  "Given a BVEC, return the vector of expressions (operands) separated by binary operators it expresses."
-  [bvec]
-  (loop [bv bvec
-         res []]
-    (if (empty? bv)
-      {:_type :BFLAT :bf res}
-      (let [[operand1 op operand2] (:bvec bv)]
-        (if (type? operand2 :BVEC)
-          (recur operand2 
-                 (into res (vector (walk-for-bvecs operand1) op)))
-          (recur []
-                 (into res (vector (walk-for-bvecs operand1) op (walk-for-bvecs operand2)))))))))
-
-(defn atomic?
-  "This is mostly to speed up stepping through walk-for-bvecs!"
-  [exp]
-  (or (string? exp)
-      (number? exp)
-      (keyword? exp)
-      (and (map? exp) (#{:JaField :JaVar} (:_type exp)))))
-
-;;;**** Walk the structure. When you encounter a BVEC, call collect-bvec.
-;;;     Note: collect-bvec calls this on its operands and eventually returns a BFLAT.
-(defn walk-for-bvecs
-  "Walk the structure; when you encounter a BVEC, replace the value with with what is
-   provided by collect-bvec called on the value. collect-bvec calls this function too."
-  [exp]
-  (cond (seq? exp) (map walk-for-bvecs exp)
-        (vector? exp) (mapv walk-for-bvecs exp)
-        (and (map? exp) (type? exp :BVEC)) (collect-bvec exp)
-        (map? exp) (reduce-kv (fn [m k v] (assoc m k (walk-for-bvecs v))) {} exp)
-        (atomic? exp) exp
-        :else exp))
 
 (def spec-ops (-> mmp/binary-op? vals set))
 

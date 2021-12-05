@@ -52,9 +52,8 @@
                "Price")
               "PriceAmount"))
            (m2c/rewrite* :ptag/exp "$sum($filter($v.InvoiceLine, function($v,$i,$a) { $v.Quantity < 0 }).Price.PriceAmount)" :rewrite? true)))
-    ;; Currently here. This one excusable for now  <=====================================================================================================
-    (is (= '(bi/$sum (bi/map-path (bi/access $v "InvoiceLine") (bi/access "Price" "PriceAmount")))
-           (m2c/rewrite* :ptag/exp "$sum($v.InvoiceLine.(Price.PriceAmount))" :rewrite? true)))))
+    (is (= '(bi/$sum (bi/map-path (bi/* (bi/access "P") (bi/access "Q")) (bi/access $v "a")))
+           (m2c/rewrite* :ptag/exp "$sum($v.a.(P * Q))" :rewrite? true)))))
 
 (deftest expr-executions
   (testing "execution of small expressions"
