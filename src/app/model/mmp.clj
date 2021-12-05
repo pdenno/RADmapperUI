@@ -453,6 +453,7 @@
       (println "\n<<<<<<<<<<<<<<<<< parse-list-terminated <<<<<<<<<<<<<<<<"))
     final-ps))
 
+;;; POD I'm not sure I use any of these autos!
 ;;; <builtin-num-bin-op> ::= + | - | * | / | div | mod
 (def builtin-num-bin-op #{\+ \- \* \/ \% :div :mod})
 (defparse-auto :ptag/builtin-num-bin-op builtin-num-bin-op)
@@ -482,8 +483,8 @@
 
 ;;;=============================== Grammar ===============================
 (s/def ::CodeBlock (s/keys :req-un [::body]))
+;;; <code-block> ::= ( 'transform' <var> '{' <preamble> '}' )? ( '('  <global-params>* <obj>* ')' | <obj>* )
 (defrecord JaCodeBlock [name preamble bound-vars body])
-;;; <transform> ::= ( 'transform' <var> '{' <preamble> '}' )? ( '('  <global-params>* <obj>* ')' | <obj>* )
 (defparse :ptag/CodeBlock ; top-level grammar element. 
   [pstate]
   (let [has-bindings? (atom nil)] ; <exp> wrapped in parentheses could just be a primary. 
@@ -684,7 +685,6 @@
   [{:keys [next-tkns]}]
   (-> next-tkns first binary-op?))
 
-(defrecord JaBinOpExp [exp1 bin-op exp2])
 ;;; <exp> ::=  ( <delimited-exp> | <binary-exp> | (<builtin-un-op> <exp>) | <fn-call> | <literal> | <field> | <$id>) ( <conditional-tail> | <exp> )?
 (defparse :ptag/exp
   [ps & {:keys [in-binary?]}]
@@ -699,7 +699,8 @@
                       (= tkn :function) (parse :ptag/fn-def ps),
                       (and (or (builtin-fns tkn) (id? tkn)) (= \( tkn2))          ; <fn-call>
                       (parse :ptag/fn-call ps),
-                      (or (literal? tkn) (= \{ tkn)) (parse :ptag/literal ps),    ; <literal>
+                      (or (literal? tkn) (#{\[ \{} tkn))                          ; <literal>
+                      (parse :ptag/literal ps),
                       (or (id? tkn) (field? tkn)) (as-> ps ?ps                    ; <field> or <$id>
                                                     (assoc ?ps :result tkn)
                                                     (eat-token ?ps)),
@@ -717,7 +718,8 @@
           :else base-ps)))
 
 ;;; <binary-exp>  ::= <operand-exp> <binary-op> <exp>
-;;; <operand-exp> ::= <field> | <var> | literal | <fn-call> | <delimited-exp> | <unary-op-exp>    <====================================== Not really, not if <delimited-exp> might need to eat \. too.
+;;; <operand-exp> ::= <field> | <var> | literal | <fn-call> | <delimited-exp> | <unary-op-exp>
+(defrecord JaBinOpExp [exp1 bin-op exp2])
 (defparse :ptag/binary-exp
   [ps & {:keys [operand-info]}]
   (as-> ps ?ps
@@ -728,7 +730,8 @@
     (parse :ptag/exp ?ps #_#_:in-binary? true) ; in-binary? so that the caller can consume \?, and other reasons.
     (assoc ?ps :result (->JaBinOpExp (recall ?ps :exp1) (recall ?ps :op) (:result ?ps)))))
 
-;;; <delimited-exp> ::= <operand-exp> ( <paren-delimited-exp> | <curly-delimited-exp> | <square-delimited-exp> ) <======================== Not really, there is the \. to deal with in two of these.
+;;; POD This one needs some explaining!
+;;; <delimited-exp> ::= <operand-exp> ( ('.' <paren-delimited-exp>) | ('.' <curly-delimited-exp>) | <square-delimited-exp> ) 
 (defparse :ptag/delimited-exp
   [ps & {:keys [operand-info]}]
   (let [{:keys [operand-tag next-tkns]} operand-info]
@@ -755,21 +758,13 @@
     (assoc ?ps :result (map->JaParenDelimitedExp {:exp (:result ?ps)}))))
 
 (defrecord JaSquareDelimitedExp [operand exp])
-;;; <square-delimited-exp> ::==  <range-exp> | <array>
-;;; Note that some arrays (one element and doesn't evaluate to a number) are actually filter expressions.
 (defparse :ptag/square-delimited-exp
   [ps]
-  (let [tvec (token-vec ps)
-        close-pos (when (= (first tvec) \[) (find-balanced-pos tvec \]))
-        range-pos (when close-pos (find-token tvec :range :stop-pos close-pos))]
-    (if (and close-pos range-pos (< range-pos close-pos))
-      (parse :ptag/range-exp ps), ; <range-exp>
-      (as-> ps ?ps
-          (parse-list ?ps \[ \] \, :ptag/exp)
-          (assoc ?ps :result (map->JaSquareDelimitedExp {:exp (:result ?ps)}))))))
+  (as-> ps ?ps
+    (parse-list ?ps \[ \] \, :ptag/exp)
+    (assoc ?ps :result (map->JaSquareDelimitedExp {:exp (:result ?ps)}))))
 
 ;;; <obj> ::= "{" <map-pair> (',' <map-pair> )* "}"
-;;; (parse-string :ptag/js-map "{\"foo\" : 1, \"bar\": 2}")
 (defrecord JaCurlyDelimitedExp [operand map-pairs])
 (defparse :ptag/curly-delimited-exp
   [ps]
@@ -777,20 +772,8 @@
     (parse-list ?ps \{ \} \, :ptag/map-pair)
     (assoc ?ps :result (map->JaCurlyDelimitedExp {:exp (:result ?ps)}))))
 
-;;; <filter-exp> ::=  <operand-exp> '[' <exp> ']'
-#_(defrecord JaFilterExp [operand exp-or-index])
-#_(defparse :ptag/filter-exp
-  [ps & {:keys [operand-tag]}]
-  (as-> ps ?ps
-    (parse operand-tag ?ps) ; Parametric tag!
-    (store ?ps :operand)
-    (eat-token ?ps \[)
-    (parse :ptag/exp ?ps)
-    (eat-token ?ps \])
-    (assoc ?ps :result (->JaFilterExp (recall ?ps :operand) (:result ?ps)))))
-
-(defrecord JaConditionalExp [predicate exp1 exp2])
 ;;; <conditional-tail> ::=  <exp> ':' <exp>
+(defrecord JaConditionalExp [predicate exp1 exp2])
 (defparse :ptag/conditional-tail
   [ps & {:keys [predicate]}]
   (as-> ps ?ps
@@ -803,6 +786,7 @@
                                            (recall ?ps :then)
                                            (:result ?ps)))))
 
+;;; <unary-exp> ::= <unary-operator> <exp>
 (defrecord JaUniOpExp [uni-op exp])
 (defparse :ptag/unary-op-exp
   [ps]
@@ -814,24 +798,8 @@
         (parse operand-tag ?ps1)
         (assoc ?ps1 :result (->JaUniOpExp (recall ?ps1 :op) (:result ?ps1)))))))
 
-
-(defrecord JaArrayAccess [exprs])
-;;;  <expr-atom-tail> ::= ε | <array-access-tail> <expr-atom-tail>
-(defparse :ptag/exp-atom-tail
-  [pstate]
-  (if (= \[ (:tkn pstate))
-    (as-> pstate ?ps
-      (parse :ptag/array-access-tail ?ps)
-      (assoc ?ps :result (->JaArrayAccess (:result ?ps))))
-    (assoc pstate :result nil)))
-
-;;; <list-access-tail> :ptag/= "[" <exp> "," ... "]"
-(defparse :ptag/array-access-tail
-  [pstate]
-  (parse-list pstate \[ \] \, :ptag/exp))
-
-(defrecord JaMapPair [key val])
 ;;; <map-pair> ::=  <string>" ":" <exp>
+(defrecord JaMapPair [key val])
 (defparse :ptag/map-pair
   [pstate]
   (as-> pstate ?ps
@@ -842,6 +810,25 @@
     (assoc ?ps :result (->JaMapPair
                         (recall ?ps :key)
                         (:result ?ps)))))
+
+;;; <array-like> ::=  <array> | <range-exp>
+(defrecord JaRange [start stop])
+(defparse :ptag/array-like
+  [ps]
+  (let [tvec (token-vec ps)
+        close-pos (when (= (first tvec) \[) (find-balanced-pos tvec \]))
+        range-pos (when close-pos (find-token tvec :range :stop-pos close-pos))]
+    (if (and close-pos range-pos (< range-pos close-pos)) ; POD Heuristic! (Replace with try?)
+      (parse :ptag/range-exp ps)
+      (parse :ptag/array ps))))
+
+;;; <array> '[' <exp>? ( ',' <exp>)? ']'
+(defrecord JaArray [exprs])
+(defparse :ptag/array
+  [ps]
+  (as-> ps ?ps
+    (parse-list ?ps \[ \] \, :ptag/exp)
+    (assoc ?ps :result (->JaArray (:result ?ps)))))
 
 ;;; The JSONata range expression is a bit weird; it is not a binary op but a construct with [ and ]. 
 ;;; <range-exp> ::= '[' <exp> '..' <exp> ']'
@@ -879,15 +866,15 @@
       (-> pstate (assoc :result tkn) eat-token)
       (throw (ex-info "expected a string literal" {:got tkn :pstate pstate})))))
 
-;;; <literal> ::= string | number | 'true' | 'false' | regex | <obj>
+;;; <literal> ::= string | number | 'true' | 'false' | regex | <obj> | <array-like>
 (defparse :ptag/literal
-  [pstate]
-  (let [tkn (:tkn pstate)]
-    (cond (literal? tkn)
-          (-> pstate (assoc :result tkn) eat-token)
-          (= tkn \{)  (parse :ptag/obj)
-          :else (throw (ex-info "expected a literal string, number, 'true', 'false' regex or obj"
-                                {:got tkn :pstate pstate})))))
+  [ps]
+  (let [tkn (:tkn ps)]
+    (cond (literal? tkn) (-> ps (assoc :result tkn) eat-token),
+          (= tkn \{)     (parse :ptag/obj ps),
+          (= tkn \[)     (parse :ptag/array-like ps),
+          :else (throw (ex-info "expected a literal string, number, 'true', 'false' regex, obj, range, or array."
+                                {:got tkn :pstate ps})))))
 
 ;;; fn-call ::=  <$id> '(' [<exp> ','...]* ')'
 (defrecord JaFnCall [fn-name args])
@@ -902,7 +889,6 @@
     (eat-token ?ps \))
     (assoc ?ps :result (->JaFnCall (:var-name (recall ?ps :fn-name)) (recall ?ps :args)))))
 
-;;; function($v,$i,$a) { $v.cbc_InvoicedQuantity < 0 }
 ;;; <fn-def> ::= 'function' '(' <$id> [',' <$id>]* ')' '{' <exp> '}'
 (defrecord JaFnDef [vars body])
 (defparse :ptag/fn-def

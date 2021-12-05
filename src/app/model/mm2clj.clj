@@ -14,7 +14,7 @@
 (def tags (atom []))
 (def locals (atom [{}]))
 (declare map-simplify remove-nils rewrite )
-(declare binops2bvecs walk-for-bvecs reorder-for-map-path connect-bvec-fields rewrite-bvec-as-sexp precedence op-precedence)
+(declare binops2bvecs walk-for-bvecs reorder-for-delimited-exps connect-bvec-fields rewrite-bvec-as-sexp precedence op-precedence)
 
 ;;; ToDo:
 ;;;   - Investigate Small Clojure Interpreter.
@@ -54,8 +54,8 @@
 
 (defn type? [obj type]
   (cond (keyword? type) (= (:_type obj) type)
-        (set? type) (type obj)
-        (map? type) (type obj)))
+        (set? type) (-> obj :_type type)
+        (map? type) (-> obj :_type type)))
 
 (defn map-simplify
   "Recursively traverse the map structures changing records to maps, 
@@ -162,7 +162,7 @@
       `(~(symbol "bi" fname) ~@args)
       `(~(symbol fname) ~@args))))
 
-(defrewrite :JaArrayAccess [m]
+(defrewrite :JaArray [m]
   (mapv rewrite (:exprs m)))
 
 (defrewrite :or  [m] (mmp/binary-op? m))
@@ -174,7 +174,7 @@
 ;;;---------------------------- Binary ops, precedence ordering, and paths --------------------------------------------------
 ;;; This one produces a :BFLAT structure. 
 (defrewrite :JaBinOpExp [m]
-  (-> m  binops2bvecs walk-for-bvecs #_reorder-for-map-path rewrite)) ;<================================================ TEMP ???
+  (-> m  binops2bvecs walk-for-bvecs reorder-for-delimited-exps rewrite))
 
 (defrewrite :BFLAT [m]
   (-> m :bf connect-bvec-fields rewrite-bvec-as-sexp rewrite))
@@ -228,36 +228,47 @@
         (atomic? exp) exp
         :else exp))
 
-#_(defrewrite :JaFilterExp [m]
-  `(~'bi/filter-aref
-    ~(-> m :operand rewrite)
-    ~(-> m :exp-or-index rewrite)))
+(defrewrite :MAP [m]
+  `(~'bi/map-path ~(-> m :exp rewrite) ~(-> m :arg rewrite)))
 
-(defn reorder-for-map-path
-  "The syntax <exp-1>.(<exp-2>) is an anomally in the sense that we otherwise
-   interpret the 'dot' syntax as path navigation. In this case, in contrast
-   what we are after is equivalent to the clojure (map <exp-2> <exp-1>).
-   This function transforms a JaParenDelimitedExp to a MAP by walking backwards
-   over a BFLAT from the :JaParenDelimitedExp while the expression leading to it are path navigations.
-   These become the argument to the MAP."
+(defrewrite :FILTER [m]
+  `(~'bi/filter-path ~(-> m :exp rewrite) ~(-> m :arg rewrite)))
+
+;;; POD Needs work!
+(defrewrite :CONSTRUCT [m]
+  `(~'bi/construct-path ~(-> m :exp rewrite) ~(-> m :arg rewrite)))
+
+
+(def JaDelimitedExp? {:JaParenDelimitedExp  :MAP,
+                      :JaSquareDelimitedExp :FILTER,
+                      :JaCurlyDelimitedExp  :CONSTRUCT})
+
+(defn reorder-for-delimited-exps
+  "The operand of things in JaDelimitedExp are things lexically prior to the delimiter exp.
+   This function transforms a JaDelimitedExps (three kinds; I use the term as an abstraction over the three)
+   by walking backwards over a BFLAT from the JaDelimitedExp while the expression leading to it are
+   path navigations. These become the argument to the MAP/FILTER/CONSTRUCT. In the case of the FILTER,
+   the builtin function determines whether it is intended as array indexing or actual filtering.
+   One more quirk is addressed here: Owing to the way parsing is implemented (currently?) the
+   JaDelimitedExp has an attribute that is the last operand encountered. This is put into the BFLAT
+   separated by one more \\." 
   [bflat]
-  (let [[p1 p2] (split-with #(not (type? % :JaParenDelimitedExp)) (:bf bflat))]
+  (let [[p1 p2] (split-with #(not (type? % JaDelimitedExp?)) (:bf bflat))]
     (if (empty? p2)
       bflat
       (let [[p1-1-r p1-2-r] (split-with #(not (and (mmp/binary-op? %) (not= \. %))) (reverse p1))
             p1-1 (reverse p1-2-r)
             p1-2 (reverse p1-1-r)
-            [JaPDE & others] p2
-            primary (-> JaPDE
-                        (assoc :_type :MAP)
-                        (assoc :arg (-> {:_type :BFLAT :bf (-> p1-2 butlast vec)} reorder-for-map-path)))]
+            [JaDE & others] p2
+            primary (-> JaDE
+                        (assoc :_type (type? JaDE JaDelimitedExp?))
+                        (assoc :arg (-> {:_type :BFLAT
+                                         :bf (-> p1-2 butlast vec (conj \.) (conj (:operand JaDE)))}
+                                        reorder-for-delimited-exps)))]
         (-> bflat
             (assoc  :bf (conj (vec p1-1) primary))
-            (update :bf into (-> {:_type :BFLAT :bf (vec others)} reorder-for-map-path :bf)))))))
+            (update :bf into (-> {:_type :BFLAT :bf (vec others)} reorder-for-delimited-exps :bf)))))))
             
-(defrewrite :MAP [m]
-  `(~'bi/map-path ~(-> m :exp rewrite) ~(-> m :arg rewrite)))
-
 ;;; Here it makes sense to wrap both of the fields: "a + b * f()"
 ;;; [{:_type :JaField, :field-name "a"} \+ {:_type :JaField, :field-name "b"} \* {:_type :JaFnCall, :fn-name "$f"}]
 ;;;
